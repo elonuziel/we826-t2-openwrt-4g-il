@@ -340,3 +340,9 @@ All bands were left unlocked (`d3,1a0080800d5`) for automatic failover and SIM-s
   ssh we826 "printf 'AT+COPS?\r\nAT+CEREG?\r\nAT+CGPADDR=1\r\nAT+QENG=\"servingcell\"\r\n' | socat -T 2 - /dev/ttyUSB2,crnl,b115200,raw,echo=0"
   ```
 - **Avoid `socat -T` vs `-t` trap:** When piping a slow command like `AT+COPS=?`, use lowercase `-t 45` (wait after stdin EOF), not uppercase `-T 45` (inactivity timeout, which exits right after EOF).
+
+---
+
+## License
+
+This project is licensed under the [MIT License](LICENSE).
