@@ -1,0 +1,342 @@
+# ZBT WE826-T2 + Quectel EC200A-EU on OpenWrt 25.12.6 (Israel)
+
+End-to-end, reproducible configuration guide and helper scripts for running **OpenWrt 25.12.6** (`apk`) on a **ZBT WE826-T2 (16 MB Flash, 128 MB RAM)** with an internal **Quectel EC200A-EU (`EC200AEUHAR01A26M16`)** 4G LTE modem in Israel — including automatic SIM carrier detection across power cycles, watchdog recovery, optimized networking, auto-channel Wi-Fi, and lightweight USB SMB file sharing.
+
+> **Security note:** Backups (`backups/`), firmware binaries (`*.bin`), SSH keys, and Wi-Fi/root passwords are excluded via `.gitignore` and never stored in this repository.
+
+---
+
+## Hardware & Software Stack
+
+| Component | Details |
+| :--- | :--- |
+| **Router** | Zbtlink ZBT-WE826 (16M) (`ramips/mt7620`, MediaTek MT7620A, 16 MB Flash, 128 MB RAM) |
+| **Modem** | Quectel EC200A-EU (`EC200AEUHAR01A26M16`), USB ID `2c7c:6005` |
+| **OS** | OpenWrt `25.12.6` (`r33311-981c978eff`, kernel `6.12.112`, package manager: `apk`) |
+| **Modem mode** | USB ECM (`usb0` via `kmod-usb-net-cdc-ether`, `AT+QCFG="usbnet",1`) + AT ports `/dev/ttyUSB0`–`2` |
+| **Overlay usage** | `2.1M` / `8.9M` used (`6.8M` free, `24%`) *with* LTE, watchdog, `picocom`/`socat`, and USB SMB (`ksmbd`) |
+
+---
+
+## Repository Contents
+
+- [`README.md`](README.md) — Complete end-to-end setup log, exact commands, gotchas, and benchmarks.
+- [`AGENTS.md`](AGENTS.md) — Guardrails, Quectel EC200A-EU notes, and Israeli carrier APN table.
+- [`SETUP_GUIDE.md`](SETUP_GUIDE.md) — Initial flashing, dual-network PC wiring, and SSH key setup (Windows/WSL/Ubuntu).
+- [`PROMPTS.md`](PROMPTS.md) — Reusable setup/maintenance prompts.
+- [`scripts/openwrt_apk_proxy.py`](scripts/openwrt_apk_proxy.py) — Temporary local HTTP reverse proxy over `ssh -R` to install signed `apk` packages on a fresh bare OpenWrt router that has no WAN internet yet.
+- [`scripts/switch-carrier.sh`](scripts/switch-carrier.sh) — Router script to switch Israeli carrier APNs manually or auto-detect from `AT+CIMI`.
+- [`scripts/sim-auto-apn.sh`](scripts/sim-auto-apn.sh) — Boot-time script that checks the inserted SIM's IMSI prefix against PDP context 1 and switches APN automatically only if the SIM changed.
+- [`scripts/rc.local`](scripts/rc.local) — Minimal `/etc/rc.local` hook launching `sim-auto-apn.sh` in the background on boot.
+
+---
+
+## End-to-End Setup
+
+### 1. Initial Wiring, Flash & SSH Alias
+
+1. Flash OpenWrt `25.12.6` (`zbtlink_zbt-we826-16m-squashfs-sysupgrade.bin`) without keeping old config. See [`SETUP_GUIDE.md`](SETUP_GUIDE.md) for wiring and static Ethernet (`192.168.1.10/24`, **no gateway**) so your PC stays online via Wi-Fi during setup.
+2. Generate an SSH key and add the `we826` alias in `~/.ssh/config`:
+   ```bash
+   mkdir -p ~/.ssh && chmod 700 ~/.ssh
+   ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519_we826 -N ""
+   cat << 'EOF' >> ~/.ssh/config
+   Host we826
+       HostName 192.168.1.1
+       User root
+       IdentityFile ~/.ssh/id_ed25519_we826
+       StrictHostKeyChecking accept-new
+   EOF
+   chmod 600 ~/.ssh/config
+   cat ~/.ssh/id_ed25519_we826.pub | ssh root@192.168.1.1 \
+     "mkdir -p /etc/dropbear && cat >> /etc/dropbear/authorized_keys && chmod 600 /etc/dropbear/authorized_keys"
+   ```
+3. Set a strong router `root` password:
+   ```bash
+   ssh we826 passwd
+   ```
+4. Always pull a baseline `/etc/config` backup into `./backups/` before editing:
+   ```bash
+   mkdir -p backups && ssh we826 "tar czf - /etc/config" > "backups/etc-config-$(date +%Y%m%d-%H%M%S).tar.gz"
+   ```
+
+---
+
+### 2. Install Quectel EC200A-EU & Watchdog Packages (`apk`)
+
+On OpenWrt `25.12.6` (`apk` instead of `opkg`), install the lean modem + diagnostic + watchdog stack:
+
+```bash
+apk update && apk add \
+  kmod-usb-net-cdc-ether kmod-usb-net-rndis kmod-usb-serial-option \
+  usbutils picocom socat watchcat luci-app-watchcat
+```
+
+#### Offline Chicken-and-Egg Workaround (No WAN Yet)
+On a fresh bare image with no WAN cable plugged in and no 4G drivers installed yet, the router cannot reach `downloads.openwrt.org`. Run [`scripts/openwrt_apk_proxy.py`](scripts/openwrt_apk_proxy.py) from your internet-connected PC instead:
+
+```bash
+python3 scripts/openwrt_apk_proxy.py
+```
+
+It starts a temporary HTTP reverse proxy on `127.0.0.1:18080`, forwards it into the router via `ssh -R 18080:127.0.0.1:18080 we826`, passes a temporary `--repositories-file` pointing to `127.0.0.1:18080`, and tears everything down on exit. `apk` still verifies the official OpenWrt signatures against `/etc/apk/keys/openwrt-25.12.pem`, and `/etc/apk/repositories.d/distfeeds.list` is never modified.
+
+Verify modem detection (no reboot was needed):
+```bash
+ssh we826 "df -h /overlay && lsusb && ip -o link | grep usb0 && ls -la /dev/ttyUSB*"
+```
+Expected: `2c7c:6005` in `lsusb`, interface `usb0`, and `/dev/ttyUSB0`–`/dev/ttyUSB2`.
+
+---
+
+### 3. Configure the Quectel EC200A-EU Modem
+
+Probe the modem on `/dev/ttyUSB2`:
+```bash
+ssh we826 "printf 'ATI\r\nAT+CPIN?\r\nAT+CIMI\r\nAT+COPS?\r\nAT+CEREG?\r\nAT+CSQ\r\nAT+QCFG=\"usbnet\"\r\nAT+CGDCONT?\r\n' | socat -T 2 - /dev/ttyUSB2,crnl,b115200,raw,echo=0"
+```
+
+Key modem settings applied:
+- **USB mode (ECM):** `AT+QCFG="usbnet",1` (confirmed already set to `1`).
+- **Roaming enabled:** `AT+QCFG="roamservice",2` (`1` = disabled, `2` = enabled — helpful for Israeli RAN-sharing networks like HOT Mobile / Partner).
+- **LTE-only scan mode:** `AT+QCFG="nwscanmode",3`
+  - **Why this mattered:** On auto (`0`), the modem dropped from weak LTE onto 2G GSM and got rejected with `+CEER: "12 Location Area not allowed"`, even when strong LTE cells were available. Setting `nwscanmode=3` immediately stabilized registration and connectivity.
+- **Full LTE band mask (kept unlocked):** `0xd3,0x1a0080800d5` (covers B1, B3, B5, B7, B8, B20, B28, B38, B40, B41 — works across all Israeli carriers and SIM swaps).
+  - *Quectel EC200A syntax gotcha:* `AT+QCFG="band",<gsm_wcdma>,<lte>` expects **hex without the `0x` prefix** (e.g., `AT+QCFG="band",d3,1a0080800d5`; adding `0x` returns `+CME ERROR: 50`).
+- **PDP Context 1 APN:** Set via `AT+CGDCONT=1,"IP","<APN>"` and `AT+QICSGP=1,1,"<APN>","","",1`, followed by `AT+CFUN=1,1`.
+
+#### Israeli Carrier APN Auto-Detection (`AT+CIMI`)
+
+| Carrier | IMSI Prefix | Primary APN | Fallback / Notes |
+| :--- | :--- | :--- | :--- |
+| Cellcom | `42502` | `internetg` | `sphone` |
+| HOT Mobile | `42507` | `net.hotm` | Toggle `AT+CFUN=0`/`1` if stuck |
+| Partner / 012 | `42501` | `uinternet` | `internet.partner` |
+| Pelephone | `42503` | `internet.pelephone.net.il` | Covers most Pelephone MVNOs |
+| Golan Telecom | `42508` | `internet.golantelecom.net.il` | Requires roaming enabled |
+| 019 Mobile | MVNO | `net.019` | Pass explicitly to `switch-carrier.sh` |
+| we4G (018) | MVNO | `internet.018` | Pass explicitly to `switch-carrier.sh` |
+
+---
+
+### 4. OpenWrt Network, Firewall, Wi-Fi & System Configuration
+
+Replace `<YOUR_WIFI_SSID>` and `<YOUR_WIFI_PASSWORD>` before running:
+
+```bash
+ssh we826 "sh -s" << 'EOF'
+# Cellular WAN on usb0 (ECM DHCP) with direct DNS
+uci set network.wwan=interface
+uci set network.wwan.proto='dhcp'
+uci set network.wwan.device='usb0'
+uci set network.wwan.peerdns='0'
+uci delete network.wwan.dns 2>/dev/null || true
+uci add_list network.wwan.dns='1.1.1.1'
+uci add_list network.wwan.dns='9.9.9.9'
+
+# Attach wwan to wan firewall zone & enable software flow offloading
+uci add_list firewall.@zone[1].network='wwan'
+uci set firewall.@defaults[0].flow_offloading='1'
+
+# Bind SSH (Dropbear) to LAN only
+uci set dropbear.main.Interface='lan'
+
+# 2.4 GHz Wi-Fi (Israel, HT20, WPA2-CCMP, ACS across channels 1/6/11)
+uci set wireless.radio0.country='IL'
+uci set wireless.radio0.htmode='HT20'
+uci set wireless.radio0.channel='auto'
+uci set wireless.radio0.channels='1 6 11'
+uci set wireless.radio0.disabled='0'
+uci set wireless.default_radio0.ssid='<YOUR_WIFI_SSID>'
+uci set wireless.default_radio0.encryption='psk2+ccmp'
+uci set wireless.default_radio0.key='<YOUR_WIFI_PASSWORD>'
+
+# Israel timezone & DST
+uci set system.@system[0].zonename='Asia/Jerusalem'
+uci set system.@system[0].timezone='IST-2IDT,M3.4.4/26,M10.5.0'
+
+uci changes
+uci commit network firewall dropbear wireless system
+
+/etc/init.d/system reload
+/etc/init.d/network reload
+/etc/init.d/firewall reload
+/etc/init.d/dropbear restart
+wifi reload
+EOF
+```
+
+Notes:
+- **Firewall hygiene:** `wan` zone (`wan`, `wan6`, `wwan`) keeps `input='REJECT'` and `forward='REJECT'`. SSH (`22`) and LuCI (`80`/`443`) are blocked on `wan`.
+- **Wi-Fi ACS:** `wpad-basic-mbedtls` on OpenWrt `25.12.6` includes `acs_survey`. On boot/reload, `hostapd` scans and picks the least-crowded channel automatically (it selected channel `6`, `2.437 GHz`, `20 dBm`, avoiding channel `1`). `rt2800soc` logs harmless `missing noise floor` messages during the survey.
+- **No need for `packet_steering` / `irqbalance`:** The MT7620A is single-core, and hardware flow offloading does not accelerate USB (`usb0`).
+
+---
+
+### 5. Watchdog Recovery (`watchcat`)
+
+Two-stage watchdog: restart `wwan` after 5 minutes of failed pings to `1.1.1.1`, and reboot only as a last resort after 15 minutes of continuous failure.
+
+```bash
+ssh we826 "sh -s" << 'EOF'
+uci -q delete watchcat.@watchcat[0] || true
+
+uci set watchcat.wwan_recover=watchcat
+uci set watchcat.wwan_recover.mode='restart_iface'
+uci set watchcat.wwan_recover.period='5m'
+uci set watchcat.wwan_recover.pinghosts='1.1.1.1'
+uci set watchcat.wwan_recover.pingperiod='60s'
+uci set watchcat.wwan_recover.pingsize='standard'
+uci set watchcat.wwan_recover.addressfamily='ipv4'
+uci set watchcat.wwan_recover.interface='@wwan'
+uci set watchcat.wwan_recover.reset_failure_timer='1'
+
+uci set watchcat.last_resort_reboot=watchcat
+uci set watchcat.last_resort_reboot.mode='ping_reboot'
+uci set watchcat.last_resort_reboot.period='15m'
+uci set watchcat.last_resort_reboot.pinghosts='1.1.1.1'
+uci set watchcat.last_resort_reboot.pingperiod='60s'
+uci set watchcat.last_resort_reboot.pingsize='standard'
+uci set watchcat.last_resort_reboot.addressfamily='ipv4'
+uci set watchcat.last_resort_reboot.forcedelay='30'
+
+uci commit watchcat
+/etc/init.d/watchcat enable
+/etc/init.d/watchcat restart
+EOF
+```
+
+> **Tip:** If testing with no active SIM inserted, temporarily run `ssh we826 "/etc/init.d/watchcat stop"` so `last_resort_reboot` doesn't reboot the router every 15 minutes.
+
+---
+
+### 6. Automatic SIM / Carrier Switching (PC-Free!)
+
+Copy the three scripts from [`scripts/`](scripts/) onto the router:
+
+```bash
+scp scripts/switch-carrier.sh scripts/sim-auto-apn.sh we826:/root/
+scp scripts/rc.local we826:/etc/rc.local
+ssh we826 "chmod +x /root/switch-carrier.sh /root/sim-auto-apn.sh"
+```
+
+- **Manual switch (or auto-detect):**
+  ```bash
+  ssh we826 "/root/switch-carrier.sh auto"     # detect from AT+CIMI
+  ssh we826 "/root/switch-carrier.sh cellcom"  # or hot, partner, pelephone, golan, 019, we4g, or custom APN
+  ```
+- **Boot-time auto-detect (no PC needed):** On power-cycle after a SIM swap, `/etc/rc.local` runs `/root/sim-auto-apn.sh` in the background. It waits for `AT+CPIN? READY`, checks `AT+CIMI` against the stored `AT+CGDCONT=1` APN, and:
+  - Does **nothing** if the APN already matches (fast boot, no modem reset).
+  - Runs `/root/switch-carrier.sh auto` if you swapped to a different major Israeli carrier (`42501`/`42502`/`42503`/`42507`/`42508`).
+  - Logs and exits safely for unknown prefixes (e.g., MVNOs/foreign SIMs).
+- **BusyBox `tr` gotcha fixed:** OpenWrt's BusyBox `tr` does not enable POSIX character classes, so `tr '[:upper:]' '[:lower:]'` mangled `"auto"` into `"alto"` and set the APN to literally `"auto"`. `switch-carrier.sh` uses `tr 'A-Z' 'a-z'` instead.
+
+Test safely without disrupting a working connection:
+```bash
+ssh we826 "/root/switch-carrier.sh --help && /root/sim-auto-apn.sh --dry-run"
+```
+
+---
+
+### 7. Optional: USB Thumb Drive Shared Over LAN (`ksmbd`)
+
+#### Why `ksmbd` instead of `samba4`?
+Simulated install sizes on OpenWrt `25.12.6` (starting from `13.4 MiB` installed):
+
+| Package Set | Total Installed Size | Delta | Fits 16 MB Flash? |
+| :--- | :--- | :--- | :--- |
+| **`ksmbd-server`** + storage + FAT32/ext4/exFAT + `luci-app-ksmbd` | **15.4 MiB** | **+2.0 MiB** (`~1.0M` JFFS2) | **Yes (recommended)** |
+| `vsftpd` + storage + FAT32/ext4 | `14.5 MiB` | `+1.1 MiB` | Yes (FTP only) |
+| `samba4-server` + storage + FAT32/ext4 | `56.3 MiB` | `+42.9 MiB` | **No** |
+
+Install and enable auto-mount + LAN-only guest SMB share:
+
+```bash
+ssh we826 "apk add kmod-usb-storage block-mount kmod-fs-vfat kmod-fs-ext4 kmod-fs-exfat ksmbd-server luci-app-ksmbd"
+
+ssh we826 "sh -s" << 'EOF'
+uci set fstab.@global[0].anon_mount='1'
+uci commit fstab
+
+uci set ksmbd.@globals[0].interface='lan'
+uci set ksmbd.@globals[0].description='WE826 USB Share'
+uci set ksmbd.usb=share
+uci set ksmbd.usb.name='usb'
+uci set ksmbd.usb.path='/mnt'
+uci set ksmbd.usb.read_only='no'
+uci set ksmbd.usb.guest_ok='yes'
+uci set ksmbd.usb.force_root='1'
+uci set ksmbd.usb.create_mask='0666'
+uci set ksmbd.usb.dir_mask='0777'
+uci commit ksmbd
+
+/etc/init.d/ksmbd enable
+/etc/init.d/ksmbd restart
+EOF
+```
+
+Access from LAN devices (WAN/4G remains blocked by firewall):
+- **Windows:** `\\192.168.1.1\usb`
+- **Linux:** `smb://192.168.1.1/usb`
+- **macOS:** `Cmd + K` → `smb://192.168.1.1/usb`
+- **LuCI:** *Services → Network Shares*
+
+> Store files inside the mounted drive subfolder (e.g., `/mnt/sda1`), not directly in `/mnt`. Stick to low-power USB flash drives rather than spinning HDDs, since the USB port shares power with the internal 4G modem.
+
+---
+
+### 8. Switch PC Ethernet Back to DHCP
+
+Once 4G works, switch your PC Ethernet interface back from the temporary static setup profile (`192.168.1.10/24`, no gateway) to DHCP (e.g., on Ubuntu with NetworkManager):
+
+```bash
+nmcli connection modify "we826-setup" connection.autoconnect no
+nmcli connection up "Wired connection 1"
+```
+
+---
+
+### 9. Full Backup Command (Config + Custom Scripts)
+
+```bash
+ssh we826 "tar czf - /etc/config /etc/rc.local /root/switch-carrier.sh /root/sim-auto-apn.sh" \
+  > "backups/we826-full-backup-$(date +%Y%m%d-%H%M%S).tar.gz"
+```
+
+---
+
+## Measured Benchmarks (Cellcom IL, Router-Originated)
+
+Measured directly on the WE826-T2 via Cloudflare (`speed.cloudflare.com`), `nwscanmode=3`, `20 MB` download / `5 MB` upload:
+
+| Metric | Result | Notes |
+| :--- | :--- | :--- |
+| **Ping `1.1.1.1` (20 pkts)** | **26.53 ms avg** (`18.16`–`33.62` ms) | `0%` packet loss |
+| **Ping `8.8.8.8` (10 pkts)** | **25.98 ms avg** (`19.04`–`38.12` ms) | `0%` packet loss |
+| **DNS lookup** | `0.04`–`0.05 s` | `cloudflare.com` / `example.org` |
+| **Download (20 MB, HTTP)** | **26.40 Mbps** (`3.30 MB/s`) | `6.06 s` |
+| **Download (20 MB, HTTPS)** | **24.10 Mbps** (`3.01 MB/s`) | `6.64 s` (includes MT7620A TLS CPU overhead) |
+| **Upload (5 MB, HTTP)** | **21.29 Mbps** (`2.66 MB/s`) | `1.97 s` |
+
+### LTE Band Comparison (Indoor, Cellcom IL)
+
+| Band | Frequency | Width | RSRP | RSRQ | SINR | Ping (`1.1.1.1`) | Download (20 MB) | Upload (5 MB) |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **Band 7** | 2600 MHz | 20 MHz | `-105 dBm` | `-16 dB` | `-4` | `26.53 ms` | **26.40 Mbps** | **21.29 Mbps** |
+| **Band 3** | 1800 MHz | 20 MHz | `-95 dBm` | `-13 dB` | `-1` | `24.70 ms` | `15.70 Mbps` | `13.49 Mbps` |
+| **Band 28** | 700 MHz | 10 MHz | `-84 dBm` | `-17 dB` | `-3` | `32.48 ms` (`~22 ms` steady) | `4.73 Mbps` | `9.49 Mbps` |
+
+All bands were left unlocked (`d3,1a0080800d5`) for automatic failover and SIM-swap compatibility — the modem later returned to Band 7 automatically with improved signal (`-99 dBm`, `SINR +2`).
+
+---
+
+## Troubleshooting Notes
+
+- **USB LED blinking with no USB drive plugged in:** Completely normal on the WE826-T2. The internal EC200A-EU modem connects over the internal USB bus (`2c7c:6005`), and its `NET_STATUS` / `WWAN_LED` pin is hardwired to that front-panel LED (OpenWrt's `/sys/class/leds/green:usb` stays `trigger: [none]`, `brightness: 0`).
+- **Stuck in `LIMSRV` / `+CEER: "12 Location Area not allowed"`:** Ensure `AT+QCFG="nwscanmode",3` (LTE-only) is set so the modem stays off restricted/decommissioned 2G GSM cells.
+- **Check auto-APN logs after a reboot:** `ssh we826 "logread -e sim-auto-apn"`
+- **Check signal & serving cell:**
+  ```bash
+  ssh we826 "printf 'AT+COPS?\r\nAT+CEREG?\r\nAT+CGPADDR=1\r\nAT+QENG=\"servingcell\"\r\n' | socat -T 2 - /dev/ttyUSB2,crnl,b115200,raw,echo=0"
+  ```
+- **Avoid `socat -T` vs `-t` trap:** When piping a slow command like `AT+COPS=?`, use lowercase `-t 45` (wait after stdin EOF), not uppercase `-T 45` (inactivity timeout, which exits right after EOF).

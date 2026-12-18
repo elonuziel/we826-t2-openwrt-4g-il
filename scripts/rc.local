@@ -1,0 +1,4 @@
+# Auto-detect Israeli carrier SIM APN on boot (only switches if changed).
+/root/sim-auto-apn.sh >/dev/null 2>&1 &
+
+exit 0

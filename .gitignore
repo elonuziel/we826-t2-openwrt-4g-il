@@ -1,0 +1,19 @@
+# Router backups contain /etc/config/wireless (Wi-Fi passphrase) and system state — NEVER commit.
+backups/
+*.tar.gz
+
+# Large firmware binaries & original starter archive
+*.bin
+*.zip
+
+# Secrets & keys
+*.key
+*.pem
+id_ed25519*
+.env
+
+# OS / editor artifacts
+.DS_Store
+Thumbs.db
+__pycache__/
+*.pyc
