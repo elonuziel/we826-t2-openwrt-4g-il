@@ -125,10 +125,11 @@ Replace `<YOUR_WIFI_SSID>` and `<YOUR_WIFI_PASSWORD>` before running:
 
 ```bash
 ssh we826 "sh -s" << 'EOF'
-# Cellular WAN on usb0 (ECM DHCP) with direct DNS
+# Cellular WAN on usb0 (ECM DHCP) with direct DNS and LTE-friendly MTU
 uci set network.wwan=interface
 uci set network.wwan.proto='dhcp'
 uci set network.wwan.device='usb0'
+uci set network.wwan.mtu='1400'
 uci set network.wwan.peerdns='0'
 uci delete network.wwan.dns 2>/dev/null || true
 uci add_list network.wwan.dns='1.1.1.1'
@@ -170,6 +171,9 @@ Notes:
 - **Firewall hygiene:** `wan` zone (`wan`, `wan6`, `wwan`) keeps `input='REJECT'` and `forward='REJECT'`. SSH (`22`) and LuCI (`80`/`443`) are blocked on `wan`.
 - **Wi-Fi ACS:** `wpad-basic-mbedtls` on OpenWrt `25.12.6` includes `acs_survey`. On boot/reload, `hostapd` scans and picks the least-crowded channel automatically (it selected channel `6`, `2.437 GHz`, `20 dBm`, avoiding channel `1`). `rt2800soc` logs harmless `missing noise floor` messages during the survey.
 - **No need for `packet_steering` / `irqbalance`:** The MT7620A is single-core, and hardware flow offloading does not accelerate USB (`usb0`).
+- **MTU `1400` on `wwan` (`usb0`) + `mtu_fix='1'`:** Combined with `fw4`'s automatic egress TCP MSS clamping (`maxseg size set rt mtu` → `1360`), lowering `usb0` MTU from `1500` to `1400` eliminated oversized-frame stalls on weak indoor LTE (`files.pythonhosted.org` DF ping avg dropped from `631 ms` / `1,441 ms` max with bursts of loss to `169 ms` / `401 ms` max with `0%` loss; `PySide6_WebEngine` download throughput rose from `432 kB/s` to `1,007 kB/s`).
+- **`HT20` on 2.4 GHz:** Switching `wireless.radio0.htmode` from `HT40` to `HT20` (auto-selected channel `11`, `2.462 GHz`) stabilized PC-to-router latency at a flat `1 ms` (`0%` loss).
+- **Why not `sqm-scripts` / CAKE:** On OpenWrt `25.12.6`, `sqm-scripts` pulls in 17 packages (`+1.3 MiB`, including `iptables-nft`), and fixed-rate shaping wastes bandwidth on variable-rate LTE. Built-in `fq_codel` stays active on `usb0`.
 
 ---
 
@@ -384,6 +388,15 @@ Measured directly on the WE826-T2 via Cloudflare (`speed.cloudflare.com`), `nwsc
 | **Band 28** | 700 MHz | 10 MHz | `-84 dBm` | `-17 dB` | `-3` | `32.48 ms` (`~22 ms` steady) | `4.73 Mbps` | `9.49 Mbps` |
 
 All bands were left unlocked (`d3,1a0080800d5`) for automatic failover and SIM-swap compatibility — the modem later returned to Band 7 automatically with improved signal (`-99 dBm`, `SINR +2`).
+
+A later indoor spot check (Dec 2026, with `MTU 1400` + `HT20` + `roamservice=2`) confirmed why keeping all bands unlocked matters:
+
+| Band | Frequency | Width | RSRP | RSRQ | SINR | Ping (`1.1.1.1`) | Download (10 MB HTTPS) |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **Band 3 (auto)** | 1800 MHz | 20 MHz | `-106` to `-108 dBm` | `-13` to `-17 dB` | `-2` to `-3 dB` | `33.7 ms` (`0%` loss) | **9.3–9.7 Mbps** |
+| **Band 28** | 700 MHz | 10 MHz | `-103 dBm` | `-18 dB` | `+1 dB` | **`27.1 ms`** (`0%` loss) | `4.6 Mbps` |
+| **Band 7** | 2600 MHz | 20 MHz | `-117 dBm` | `-14 dB` | `-6 dB` | `151.1 ms` (`20%` loss) | `3.3 Mbps` |
+| **Band 1** | 2100 MHz | — | — | — | — | Did not register | — |
 
 ---
 
