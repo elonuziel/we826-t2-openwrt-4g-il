@@ -32,6 +32,7 @@ You are managing a **ZBT WE826-T2 (4G EU Version, MediaTek MT7620A, 16 MB Flash,
   - Check LTE signal & band: `AT+CSQ`, `AT+QENG="servingcell"`
   - Set APN (PDP context 1): `AT+CGDCONT=1,"IP","<APN>"` (and if needed, `AT+QICSGP=1,1,"<APN>","","",1`), then `AT+CFUN=1,1` to re-register cleanly.
   - Check USB network mode: `AT+QCFG="usbnet"` (`1` = ECM, `3` = RNDIS; ECM `1` is preferred on OpenWrt).
+- **SMS (`sms-tool` / `luci-app-sms-tool-js`):** `/dev/ttyUSB0` outputs binary diagnostic frames — **always** pass `-d /dev/ttyUSB2` to `sms_tool` (its default is `/dev/ttyUSB0`). Default EC200A-EU SMS storage is `ME` (180 slots) vs `SM` (10 slots); `sms_tool_js` uses `storage='ME'`, `pnumber='972'`, and `/dev/ttyUSB2` for read/send/USSD/AT.
 
 ## Israel Cellular & Wi-Fi Reference
 

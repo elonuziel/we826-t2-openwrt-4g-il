@@ -14,7 +14,7 @@ End-to-end, reproducible configuration guide and helper scripts for running **Op
 | **Modem** | Quectel EC200A-EU (`EC200AEUHAR01A26M16`), USB ID `2c7c:6005` |
 | **OS** | OpenWrt `25.12.6` (`r33311-981c978eff`, kernel `6.12.112`, package manager: `apk`) |
 | **Modem mode** | USB ECM (`usb0` via `kmod-usb-net-cdc-ether`, `AT+QCFG="usbnet",1`) + AT ports `/dev/ttyUSB0`–`2` |
-| **Overlay usage** | `2.1M` / `8.9M` used (`6.8M` free, `24%`) *with* LTE, watchdog, `picocom`/`socat`, and USB SMB (`ksmbd`) |
+| **Overlay usage** | `5.0M` / `8.9M` used (`3.8M` free, `57%`) *with* LTE, watchdog, `picocom`/`socat`, USB SMB (`ksmbd`), `sms-tool`, and `luci-app-sms-tool-js` |
 
 ---
 
@@ -285,7 +285,64 @@ Access from LAN devices (WAN/4G remains blocked by firewall):
 
 ---
 
-### 8. Switch PC Ethernet Back to DHCP
+### 8. SMS Support (`sms-tool` CLI + `luci-app-sms-tool-js` Web UI)
+
+The Quectel EC200A-EU exposes AT ports on `/dev/ttyUSB1` (USB interface `03`) and `/dev/ttyUSB2` (USB interface `04`). **Do not use `/dev/ttyUSB0`** — it is the diagnostic port and streams binary data.
+
+1. **Install `sms-tool` from the official OpenWrt `25.12` `apk` feed** (16 KiB installed, PDU mode for Hebrew/Unicode SMS):
+   ```bash
+   ssh we826 "apk add sms-tool"
+   ```
+
+2. **Install `luci-app-sms-tool-js` (optional web UI, third-party `.apk`)** — not present in the official OpenWrt `25.12` `apk` feeds, so install the release from [4IceG/luci-app-sms-tool-js](https://github.com/4IceG/luci-app-sms-tool-js/releases/latest) (`37 KB`, `noarch`; pulls in `chat` and `comgt` automatically):
+   ```powershell
+   # Windows PowerShell: download, verify SHA-256, upload, and install
+   $url = "https://github.com/4IceG/luci-app-sms-tool-js/releases/download/2.0.42-r20260831/luci-app-sms-tool-js-2.0.42-r20260831.apk"
+   $out = "$env:TEMP\luci-app-sms-tool-js-2.0.42-r20260831.apk"
+   Invoke-WebRequest -Uri $url -OutFile $out
+   (Get-FileHash $out -Algorithm SHA256).Hash.ToLower()
+   # Expected: 3335a54b49725e6b1d0fe582e54edd6a9db2e257fd5eb8bf8a0f955a98053160
+   scp -O $out we826:/tmp/
+   ssh we826 "apk add --allow-untrusted /tmp/luci-app-sms-tool-js-2.0.42-r20260831.apk && rm -f /tmp/luci-app-sms-tool-js-2.0.42-r20260831.apk"
+   ```
+   *(Because the package is outside official OpenWrt feeds, `--allow-untrusted` is required.)*
+
+3. **Configure `/etc/config/sms_tool_js` for EC200A-EU + Israel** (`storage='ME'` matches the modem's default `AT+CPMS?` storage of 180 slots vs. 10 on `SM`; `pnumber='972'` replaces the default Polish prefix `48`; `pdu='0'` keeps PDU decoding enabled):
+   ```bash
+   ssh we826 "sh -s" << 'EOF'
+   uci set sms_tool_js.@sms_tool_js[0].storage='ME'
+   uci set sms_tool_js.@sms_tool_js[0].pnumber='972'
+   uci set sms_tool_js.@sms_tool_js[0].readport='/dev/ttyUSB2'
+   uci set sms_tool_js.@sms_tool_js[0].sendport='/dev/ttyUSB2'
+   uci set sms_tool_js.@sms_tool_js[0].ussdport='/dev/ttyUSB2'
+   uci set sms_tool_js.@sms_tool_js[0].atport='/dev/ttyUSB2'
+   uci commit sms_tool_js
+   rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache
+   /etc/init.d/rpcd restart
+   EOF
+   ```
+
+4. **LuCI menu paths:**
+   - **Modem → SMS Messages → Received Messages**
+   - **Modem → SMS Messages → Send Messages**
+   - **Modem → SMS Messages → USSD Codes**
+   - **Modem → SMS Messages → AT Commands**
+   - **Modem → SMS Messages → Configuration**
+
+5. **CLI usage** (always pass `-d /dev/ttyUSB2`, since `sms_tool` defaults to `/dev/ttyUSB0`):
+   ```bash
+   ssh we826 "sms_tool -d /dev/ttyUSB2 status"                        # storage usage (ME default, or -s SM)
+   ssh we826 "sms_tool -d /dev/ttyUSB2 recv"                          # read inbox (PDU/Hebrew/Unicode)
+   ssh we826 "sms_tool -d /dev/ttyUSB2 -j recv"                       # JSON output
+   ssh we826 "sms_tool -d /dev/ttyUSB2 send +972501234567 'Message'"  # send SMS
+   ssh we826 "sms_tool -d /dev/ttyUSB2 delete 1"                      # delete by index (or 'all')
+   ```
+
+Verified on Cellcom IL without disrupting `usb0`: `AT+CPIN?` `READY`, `AT+CMGF?` `0` (PDU mode), `AT+CSCA?` `"+972521100059",145`, storage `ME` (`0/180`) and `SM` (`0/10`), and `ping 1.1.1.1` unaffected.
+
+---
+
+### 9. Switch PC Ethernet Back to DHCP
 
 Once 4G works, switch your PC Ethernet interface back from the temporary static setup profile (`192.168.1.10/24`, no gateway) to DHCP (e.g., on Ubuntu with NetworkManager):
 
@@ -296,7 +353,7 @@ nmcli connection up "Wired connection 1"
 
 ---
 
-### 9. Full Backup Command (Config + Custom Scripts)
+### 10. Full Backup Command (Config + Custom Scripts)
 
 ```bash
 ssh we826 "tar czf - /etc/config /etc/rc.local /root/switch-carrier.sh /root/sim-auto-apn.sh" \
