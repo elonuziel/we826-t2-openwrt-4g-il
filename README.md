@@ -30,6 +30,7 @@ End-to-end, reproducible configuration guide and helper scripts for running **Op
 - [`scripts/rc.local`](scripts/rc.local) — Minimal `/etc/rc.local` hook launching `sim-auto-apn.sh` in the background on boot.
 - [`scripts/luci/12_sim_quota.js`](scripts/luci/12_sim_quota.js) — Custom LuCI *Status → Overview* widget displaying live `vnstat2` monthly `usb0` usage vs. a 100 GB cap with reset countdown (day `2`).
 - [`scripts/luci/luci-sim-quota.json`](scripts/luci/luci-sim-quota.json) — Minimal read-only `rpcd` ACL allowing the Overview widget to run `/usr/bin/vnstat -i usb0 --json m`.
+- [`scripts/speedlog.sh`](scripts/speedlog.sh) — Optional hourly cron script logging LTE serving cell/signal (`RSRP`, `RSRQ`, `RSSI`, `SINR`), ping, and 5 MB DL / 5 MB UL throughput to a rolling CSV (`/etc/speedlog.csv`).
 
 ---
 
@@ -493,6 +494,13 @@ A later indoor spot check (Dec 2026, with `MTU 1400` + `HT20` + `roamservice=2`)
 - **Lightweight speedtest / benchmark tools on 16 MB flash (`apk`):** Prefer **`speedtest-netperf`** (`~0.3 MiB` w/ deps) for WAN throughput + bufferbloat and **`iperf3`** (`~0.1 MiB` w/ deps) for LAN/Wi-Fi tests (optional `coremark` is `24 KiB`). Avoid `speedtest-go` (`29 MiB`, will not fit on flash) and `python3-speedtest-cli` (heavy Python dependency). Two gotchas:
   - Installing `netperf` auto-enables `netserver` on TCP port `12865` (no WAN firewall rule); if client-only, run `/etc/init.d/netserver stop && /etc/init.d/netserver disable`.
   - If the default `netperf.bufferbloat.net` server fails to connect, specify a working server explicitly (e.g., `speedtest-netperf.sh -H netperf-eu.bufferbloat.net -4 -p 1.1.1.1 -i 5 -s 15`). For unthrottled cellular measurements, run a speedtest from a wired Ethernet client behind the router to avoid CPU overhead on the MT7620A.
+- **Optional hourly signal + speed cron logger (`scripts/speedlog.sh`):** Logs `timestamp,band,width_mhz,pci,rsrp,rsrq,rssi,sinr,ping_ms,dl_mbps,ul_mbps` to `/etc/speedlog.csv` (rolling cap of `MAX_ROWS=1000` rows, ~75 KB / ~6 weeks; uses ~10 MB/run ≈ ~7.2 GB/month). Requires `socat`, `uclient-fetch`, and `netperf`:
+  ```bash
+  scp -O scripts/speedlog.sh we826:/root/speedlog.sh
+  ssh we826 "chmod +x /root/speedlog.sh && (grep -qxF '/etc/speedlog.csv' /etc/sysupgrade.conf || echo '/etc/speedlog.csv' >> /etc/sysupgrade.conf)"
+  printf '0 * * * * /root/speedlog.sh\n' | ssh we826 "cat > /etc/crontabs/root && chmod 600 /etc/crontabs/root && /etc/init.d/cron enable && /etc/init.d/cron restart"
+  ```
+  View with `ssh we826 "cat /etc/speedlog.csv"`; stop anytime with `ssh we826 "rm /etc/crontabs/root && /etc/init.d/cron stop"`.
 - **Stuck in `LIMSRV` / `+CEER: "12 Location Area not allowed"`:** Ensure `AT+QCFG="nwscanmode",3` (LTE-only) is set so the modem stays off restricted/decommissioned 2G GSM cells.
 - **Check auto-APN logs after a reboot:** `ssh we826 "logread -e sim-auto-apn"`
 - **Check signal & serving cell:**
