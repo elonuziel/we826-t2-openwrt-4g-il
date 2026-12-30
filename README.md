@@ -28,8 +28,9 @@ End-to-end, reproducible configuration guide and helper scripts for running **Op
 - [`scripts/switch-carrier.sh`](scripts/switch-carrier.sh) — Router script to switch Israeli carrier APNs manually or auto-detect from `AT+CIMI`.
 - [`scripts/sim-auto-apn.sh`](scripts/sim-auto-apn.sh) — Boot-time script that checks the inserted SIM's IMSI prefix against PDP context 1 and switches APN automatically only if the SIM changed.
 - [`scripts/rc.local`](scripts/rc.local) — Minimal `/etc/rc.local` hook launching `sim-auto-apn.sh` in the background on boot.
-- [`scripts/luci/12_sim_quota.js`](scripts/luci/12_sim_quota.js) — Custom LuCI *Status → Overview* widget displaying live `vnstat2` monthly `usb0` usage vs. a 100 GB cap with reset countdown (day `2`).
-- [`scripts/luci/luci-sim-quota.json`](scripts/luci/luci-sim-quota.json) — Minimal read-only `rpcd` ACL allowing the Overview widget to run `/usr/bin/vnstat -i usb0 --json m`.
+- [`scripts/luci/12_sim_quota.js`](scripts/luci/12_sim_quota.js) — Custom LuCI *Status → Overview* widget displaying live combined `vnstat2` `usb0` + synced Qin F22 cellular usage vs. a 100 GB cap, with optional `/etc/sim_quota.json` calibration (`offset_bytes`), **Daily Pace** (`GB/day` budget & avg), and reset countdown (day `2`).
+- [`scripts/luci/luci-sim-quota.json`](scripts/luci/luci-sim-quota.json) — Minimal read-only `rpcd` ACL allowing the Overview widget to run `/usr/bin/vnstat -i usb0 --json m` and read `/etc/sim_quota.json` and `/etc/sim_quota_phone.json`.
+- [`scripts/luci/sim-quota.uc`](scripts/luci/sim-quota.uc) — LAN-only `ucode` CGI endpoint (`/www/cgi-bin/sim-quota`) for two-way combined quota sync with the companion [qin_F22](https://github.com/elonuziel/qin_F22) repo (`qin_gestures` `v1.8`).
 - [`scripts/speedlog.sh`](scripts/speedlog.sh) — Optional hourly cron script logging LTE serving cell/signal (`RSRP`, `RSRQ`, `RSSI`, `SINR`), ping, and 5 MB DL / 5 MB UL throughput to a rolling CSV (`/etc/speedlog.csv`).
 
 ---
@@ -432,7 +433,7 @@ EOF
 
 - **LuCI paths:** *Status → Traffic Monitor (vnStat)* (accurate total) and *Services → Bandwidth Monitor* (per-device estimate).
 - **CLI quick check:** `ssh we826 "vnstat -i usb0"`
-- **Zero-package modem counter:** Quectel EC200A-EU also tracks bytes directly via `AT+QGDCNT?` (`upload, download` in bytes; `AT+QAUGDCNT?` defaults to `0`, supporting `30`–`65535` s auto-save to modem NVM).
+- **Zero-package modem counter:** Quectel EC200A-EU exposes `AT+QAUGDCNT?` (`0` by default), though on `EC200AEUHAR01A26M16` `AT+QGDCNT?` returns `+CME ERROR: 50` (so use `vnstat2` as the router counter).
 
 #### Optional: Friendlier UI & 100 GB Overview Card
 
@@ -455,9 +456,25 @@ Create `/etc/sim_quota.json` (optional; defaults apply if missing) to adjust the
 }
 ```
 
-The Overview card displays the usage bar, remaining GB and reset countdown, **Daily Pace** (`GB/day budget · GB/day avg (day N)`), and down/up breakdown (showing `offset ±X` only when non-zero). Add `12_sim_quota.js`, `luci-sim-quota.json`, and `/etc/sim_quota.json` to `/etc/sysupgrade.conf` so they survive future sysupgrades. Hard-refresh LuCI (`Ctrl+F5`) to see the **Dashboard** page and the **SIM Monthly Data (Cellcom 100 GB)** card on *Status → Overview*.
+The Overview card displays the usage bar, remaining GB and reset countdown, **Daily Pace** (`GB/day budget · GB/day avg (day N)`), and down/up breakdown (showing `offset ±X` only when non-zero). Add `12_sim_quota.js`, `luci-sim-quota.json`, `/etc/sim_quota.json`, `/www/cgi-bin/sim-quota`, `/etc/sim_quota_phone.json`, and `/etc/sim_quota.token` to `/etc/sysupgrade.conf` so they survive future sysupgrades. Hard-refresh LuCI (`Ctrl+F5`) to see the **Dashboard** page and the **SIM Monthly Data (Cellcom 100 GB)** card on *Status → Overview*.
 
 > **32-bit boot spike note (fixed 2026-12-30):** On MT7620A, a reboot combined with an NTP `btime` jump on startup (no hardware RTC) can trigger a bogus 32-bit counter wraparound in `vnstat2` (e.g., `2.56 GiB rx / 3.93 GiB tx` recorded in one 5-minute bucket at `19:30` right as `vnstatd` started at `19:32:12`). Stop `vnstat`, pull `/etc/vnstat/vnstat.db`, delete the spike row from `fiveminute` and subtract it from `hour`/`day`/`month`/`year`/`top`/`interface`, verify `PRAGMA integrity_check`, upload, and restart `vnstat`.
+
+#### Combined Quota Sync (Qin F22 ↔ WE826-T2)
+
+When the 100 GB Cellcom plan is shared with a **Qin F22 Pro** running the companion [qin_F22](https://github.com/elonuziel/qin_F22) repo (`qin_gestures` `v1.8`), deploy the LAN-only `ucode` CGI endpoint (zero extra packages needed on OpenWrt 25.12):
+
+```bash
+scp -O scripts/luci/sim-quota.uc we826:/www/cgi-bin/sim-quota
+ssh we826 "chmod 755 /www/cgi-bin/sim-quota"
+```
+
+- **Endpoint:** `http://192.168.1.1/cgi-bin/sim-quota` (behind `uhttpd` `rfc1918_filter='1'` + `wan` firewall `input='REJECT'`, plus an in-script RFC1918 `REMOTE_ADDR` check).
+- **Optional token auth:** Create `/etc/sim_quota.token` with a random string and enter the same value in *Qin Gestures → Shared 100 GB Data Quota → Router…* (`X-Quota-Token` header; never commit the token to git).
+- **Contract:**
+  - `GET` returns `{ ok, router_rx, router_tx, router_bytes, router_updated, phone_active, phone_rx, phone_tx, phone_bytes, phone_ts, phone_cycle, offset_bytes, quota_bytes, reset_day, cycle_start, next_reset, days_left, days_elapsed, combined_bytes, remaining_bytes, pct, safe_pace_bytes, avg_pace_bytes, server_ts }`.
+  - `POST` accepts `{ "rx": <int>, "tx": <int>, "ts": <epoch_sec>, "cycle": "YYYY-MM-DD", "device": "qin-f22" }`, writes `/etc/sim_quota_phone.json` atomically, and returns the freshly recomputed combined JSON.
+- **No double-counting:** The Qin F22 sends **cellular-only** traffic (`ConnectivityManager.TYPE_MOBILE`), explicitly excluding metered WE826 Wi-Fi (`wlan0`). Both the CGI endpoint and `12_sim_quota.js` ignore stale phone entries whose `cycle` does not match the current `cycle_start`.
 
 ---
 

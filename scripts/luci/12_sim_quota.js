@@ -5,6 +5,7 @@
 var DEFAULT_QUOTA_BYTES = 100 * 1000 * 1000 * 1000;
 var DEFAULT_RESET_DAY = 2;
 var CONFIG_PATH = '/etc/sim_quota.json';
+var PHONE_PATH = '/etc/sim_quota_phone.json';
 var IFACE = 'usb0';
 
 function fmtBytes(b) {
@@ -18,6 +19,25 @@ function fmtBytes(b) {
 
 function fmtSignedBytes(b) {
 	return (b >= 0 ? '+' : '-') + fmtBytes(Math.abs(b));
+}
+
+function fmtAgo(tsSec) {
+	if (!tsSec || tsSec <= 0)
+		return _('never');
+	var diff = Math.max(0, Math.floor(Date.now() / 1000) - tsSec);
+	if (diff < 60)
+		return _('just now');
+	if (diff < 3600)
+		return _('%dm ago').format(Math.floor(diff / 60));
+	if (diff < 86400)
+		return _('%dh ago').format(Math.floor(diff / 3600));
+	return _('%dd ago').format(Math.floor(diff / 86400));
+}
+
+function fmtIso(d) {
+	return d.getFullYear() + '-' +
+		String(d.getMonth() + 1).padStart(2, '0') + '-' +
+		String(d.getDate()).padStart(2, '0');
 }
 
 function cycleInfo(resetDay) {
@@ -36,14 +56,12 @@ function cycleInfo(resetDay) {
 
 	var daysLeft = Math.round((target - today) / 86400000);
 	var daysElapsed = Math.round((today - start) / 86400000) + 1;
-	var iso = target.getFullYear() + '-' +
-		String(target.getMonth() + 1).padStart(2, '0') + '-' +
-		String(target.getDate()).padStart(2, '0');
 
 	return {
 		days: daysLeft,
 		daysElapsed: Math.max(1, daysElapsed),
-		date: iso
+		startDate: fmtIso(start),
+		date: fmtIso(target)
 	};
 }
 
@@ -75,6 +93,27 @@ function parseConfig(raw) {
 	return cfg;
 }
 
+function parsePhone(raw, cycleStart) {
+	var p = { active: false, rx: 0, tx: 0, ts: 0, device: 'Qin F22', cycle: null };
+	if (!raw)
+		return p;
+	try {
+		var obj = (typeof raw === 'string') ? JSON.parse(raw) : raw;
+		if (obj && typeof obj === 'object') {
+			p.cycle = obj.cycle || null;
+			p.ts = Number(obj.ts) || 0;
+			if (obj.device)
+				p.device = String(obj.device);
+			if (p.cycle === cycleStart) {
+				p.rx = Math.max(0, Number(obj.rx) || 0);
+				p.tx = Math.max(0, Number(obj.tx) || 0);
+				p.active = true;
+			}
+		}
+	} catch (e) {}
+	return p;
+}
+
 return baseclass.extend({
 	title: _('SIM Monthly Data (Cellcom 100 GB)'),
 
@@ -87,6 +126,10 @@ return baseclass.extend({
 			L.resolveDefault(
 				fs.read(CONFIG_PATH),
 				null
+			),
+			L.resolveDefault(
+				fs.read(PHONE_PATH),
+				null
 			)
 		]);
 	},
@@ -94,6 +137,8 @@ return baseclass.extend({
 	render: function(results) {
 		var res = Array.isArray(results) ? results[0] : results;
 		var cfg = parseConfig(Array.isArray(results) ? results[1] : null);
+		var cycle = cycleInfo(cfg.resetDay);
+		var phone = parsePhone(Array.isArray(results) ? results[2] : null, cycle.startDate);
 		var rx = 0, tx = 0, updated = null, hasData = false;
 
 		if (res && res.code === 0 && res.stdout) {
@@ -130,12 +175,13 @@ return baseclass.extend({
 			return table;
 		}
 
-		var total = Math.max(0, rx + tx + cfg.offsetBytes);
+		var routerBytes = rx + tx;
+		var phoneBytes = phone.active ? (phone.rx + phone.tx) : 0;
+		var total = Math.max(0, routerBytes + phoneBytes + cfg.offsetBytes);
 		var pct = (total / cfg.quotaBytes) * 100;
 		var barPct = Math.min(100, Math.max(0, pct));
 		var rem = Math.max(0, cfg.quotaBytes - total);
 		var barColor = pct >= 90 ? '#c62828' : (pct >= 70 ? '#ef6c00' : '#2e7d32');
-		var cycle = cycleInfo(cfg.resetDay);
 		var safePace = rem / Math.max(1, cycle.days);
 		var avgPace = total / cycle.daysElapsed;
 		var quotaLabel = fmtBytes(cfg.quotaBytes);
@@ -171,15 +217,25 @@ return baseclass.extend({
 				))
 		]));
 
-		var breakdown = _('↓ %s  ·  ↑ %s').format(fmtBytes(rx), fmtBytes(tx));
+		var routerLine = _('Router: %s (↓ %s · ↑ %s)').format(fmtBytes(routerBytes), fmtBytes(rx), fmtBytes(tx));
 		if (cfg.offsetBytes !== 0)
-			breakdown += _('  ·  offset %s').format(fmtSignedBytes(cfg.offsetBytes));
+			routerLine += _(' · offset %s').format(fmtSignedBytes(cfg.offsetBytes));
+
+		var phoneLine;
+		if (phone.active) {
+			phoneLine = _('Qin F22 (cell): %s (synced %s)').format(fmtBytes(phoneBytes), fmtAgo(phone.ts));
+		} else {
+			phoneLine = _('Qin F22 (cell): waiting for sync');
+		}
 
 		table.appendChild(E('tr', { 'class': 'tr' }, [
 			E('td', { 'class': 'td left', 'width': '33%' }, _('Breakdown')),
 			E('td', { 'class': 'td left' }, [
-				breakdown,
-				updated ? E('span', { 'style': 'opacity:0.7' }, _('  (updated %s)').format(updated)) : ''
+				E('div', {}, [
+					routerLine,
+					updated ? E('span', { 'style': 'opacity:0.7' }, _('  (%s)').format(updated)) : ''
+				]),
+				E('div', { 'style': 'opacity:0.85' }, phoneLine)
 			])
 		]));
 
