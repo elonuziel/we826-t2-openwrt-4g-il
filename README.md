@@ -365,12 +365,12 @@ ssh we826 'sh -e -s' << 'EOF'
 /etc/init.d/nlbwmon stop || true
 mkdir -p /etc/vnstat /etc/nlbwmon
 
-# vnstat2: usb0 only, decimal GB (UnitMode 1), persistent /etc/vnstat, hourly save, renew day 2
+# vnstat2: usb0 only, decimal GB (UnitMode 1), persistent /etc/vnstat, 30m save, renew day 2
 sed -i \
   -e 's|^;\?Interface .*|Interface "usb0"|' \
   -e 's|^;\?DatabaseDir .*|DatabaseDir "/etc/vnstat"|' \
   -e 's|^;\?UnitMode .*|UnitMode 1|' \
-  -e 's|^;\?SaveInterval .*|SaveInterval 60|' \
+  -e 's|^;\?SaveInterval .*|SaveInterval 30|' \
   -e 's|^;\?MonthRotate .*|MonthRotate 2|' \
   /etc/vnstat.conf
 
@@ -378,10 +378,10 @@ uci -q delete vnstat.@vnstat[0].interface || true
 uci add_list vnstat.@vnstat[0].interface='usb0'
 uci commit vnstat
 
-# nlbwmon: persistent /etc/nlbwmon, 24h commit, gzip archives (6 mos), renew day 2
+# nlbwmon: persistent /etc/nlbwmon, 1h commit, gzip archives (6 mos), renew day 2
 uci set nlbwmon.@nlbwmon[0].database_directory='/etc/nlbwmon'
 uci set nlbwmon.@nlbwmon[0].database_interval='2'
-uci set nlbwmon.@nlbwmon[0].commit_interval='24h'
+uci set nlbwmon.@nlbwmon[0].commit_interval='1h'
 uci set nlbwmon.@nlbwmon[0].database_compress='1'
 uci set nlbwmon.@nlbwmon[0].database_generations='6'
 uci commit nlbwmon
