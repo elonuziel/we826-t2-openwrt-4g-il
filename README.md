@@ -445,7 +445,19 @@ scp -O scripts/luci/luci-sim-quota.json we826:/usr/share/rpcd/acl.d/luci-sim-quo
 ssh we826 "chmod 644 /www/luci-static/resources/view/status/include/12_sim_quota.js /usr/share/rpcd/acl.d/luci-sim-quota.json && rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache && /etc/init.d/rpcd restart"
 ```
 
-Add both widget paths to `/etc/sysupgrade.conf` so they survive future sysupgrades. Hard-refresh LuCI (`Ctrl+F5`) to see the **Dashboard** page and the **SIM Monthly Data (Cellcom 100 GB)** card on *Status → Overview*.
+Create `/etc/sim_quota.json` (optional; defaults apply if missing) to adjust the monthly cap, reset day, or calibrate against Cellcom's official counter (`offset_bytes` is signed — positive if the carrier reports higher than `vnstat2`, negative if lower):
+
+```json
+{
+  "quota_bytes": 100000000000,
+  "reset_day": 2,
+  "offset_bytes": 0
+}
+```
+
+The Overview card displays the usage bar, remaining GB and reset countdown, **Daily Pace** (`GB/day budget · GB/day avg (day N)`), and down/up breakdown (showing `offset ±X` only when non-zero). Add `12_sim_quota.js`, `luci-sim-quota.json`, and `/etc/sim_quota.json` to `/etc/sysupgrade.conf` so they survive future sysupgrades. Hard-refresh LuCI (`Ctrl+F5`) to see the **Dashboard** page and the **SIM Monthly Data (Cellcom 100 GB)** card on *Status → Overview*.
+
+> **32-bit boot spike note (fixed 2026-12-30):** On MT7620A, a reboot combined with an NTP `btime` jump on startup (no hardware RTC) can trigger a bogus 32-bit counter wraparound in `vnstat2` (e.g., `2.56 GiB rx / 3.93 GiB tx` recorded in one 5-minute bucket at `19:30` right as `vnstatd` started at `19:32:12`). Stop `vnstat`, pull `/etc/vnstat/vnstat.db`, delete the spike row from `fiveminute` and subtract it from `hour`/`day`/`month`/`year`/`top`/`interface`, verify `PRAGMA integrity_check`, upload, and restart `vnstat`.
 
 ---
 
