@@ -224,9 +224,14 @@ if (!isLanAddr(remote)) {
 }
 
 // 2. Optional bearer token check (enabled automatically if /etc/sim_quota.token exists)
+// Note: OpenWrt uhttpd forwards HTTP_AUTHORIZATION (not arbitrary X-* headers) to CGI.
 let expectedToken = trim(readfile(TOKEN_PATH) || '');
 if (length(expectedToken) > 0) {
-	let gotToken = trim(getenv('HTTP_X_QUOTA_TOKEN') || '');
+	let auth = trim(getenv('HTTP_AUTHORIZATION') || '');
+	let gotToken = '';
+	if (lc(substr(auth, 0, 7)) == 'bearer ') {
+		gotToken = trim(substr(auth, 7));
+	}
 	if (gotToken != expectedToken) {
 		respond('401 Unauthorized', { ok: false, error: 'Invalid token' });
 	}

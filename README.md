@@ -470,7 +470,7 @@ ssh we826 "chmod 755 /www/cgi-bin/sim-quota"
 ```
 
 - **Endpoint:** `http://192.168.1.1/cgi-bin/sim-quota` (behind `uhttpd` `rfc1918_filter='1'` + `wan` firewall `input='REJECT'`, plus an in-script RFC1918 `REMOTE_ADDR` check).
-- **Optional token auth:** Create `/etc/sim_quota.token` with a random string and enter the same value in *Qin Gestures → Shared 100 GB Data Quota → Router…* (`X-Quota-Token` header; never commit the token to git).
+- **Optional token auth:** Create `/etc/sim_quota.token` with a random string and enter the same value in *Qin Gestures → Shared 100 GB Data Quota → Router…* (`Authorization: Bearer <token>` header — OpenWrt `uhttpd` strips arbitrary `X-*` CGI headers; never commit the token to git).
 - **Contract:**
   - `GET` returns `{ ok, router_rx, router_tx, router_bytes, router_updated, phone_active, phone_rx, phone_tx, phone_bytes, phone_ts, phone_cycle, offset_bytes, quota_bytes, reset_day, cycle_start, next_reset, days_left, days_elapsed, combined_bytes, remaining_bytes, pct, safe_pace_bytes, avg_pace_bytes, server_ts }`.
   - `POST` accepts `{ "rx": <int>, "tx": <int>, "ts": <epoch_sec>, "cycle": "YYYY-MM-DD", "device": "qin-f22" }`, writes `/etc/sim_quota_phone.json` atomically, and returns the freshly recomputed combined JSON.
