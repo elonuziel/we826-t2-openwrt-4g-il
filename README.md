@@ -14,7 +14,7 @@ End-to-end, reproducible configuration guide and helper scripts for running **Op
 | **Modem** | Quectel EC200A-EU (`EC200AEUHAR01A26M16`), USB ID `2c7c:6005` |
 | **OS** | OpenWrt `25.12.7` (`r33553-be3d18fc70`, kernel `6.12.122`, package manager: `apk`) |
 | **Modem mode** | USB ECM (`usb0` via `kmod-usb-net-cdc-ether`, `AT+QCFG="usbnet",1`) + AT ports `/dev/ttyUSB0`–`2` |
-| **Overlay usage** | `2.1M` / `7.7M` used (`5.6M` free, `28%`) *after* `owut` sysupgrade to `25.12.7` (LTE, watchdog, `picocom`/`socat`, `ksmbd`, and `sms-tool` baked in; `luci-app-sms-tool-js`, `vnstat2`/`luci-app-vnstat2`, `nlbwmon`/`luci-app-nlbwmon`, `luci-theme-material`, and `luci-mod-dashboard` on overlay) |
+| **Overlay usage** | `2.4M` / `7.7M` used (`5.3M` free, `32%`) *after* `owut` sysupgrade to `25.12.7` (LTE, watchdog, `picocom`/`socat`, `ksmbd`, and `sms-tool` baked in; `luci-app-sms-tool-js`, `vnstat2`/`luci-app-vnstat2`, `nlbwmon`/`luci-app-nlbwmon`, `luci-theme-material`, `luci-mod-dashboard`, `speedtest-netperf`, and `iperf3` on overlay) |
 
 ---
 
@@ -158,10 +158,14 @@ uci set wireless.default_radio0.key='<YOUR_WIFI_PASSWORD>'
 uci set system.@system[0].zonename='Asia/Jerusalem'
 uci set system.@system[0].timezone='IST-2IDT,M3.4.4/26,M10.5.0'
 
+# Fix Wi-Fi LED on OpenWrt 25.12 (default 'wlan0' does not exist; AP interface is 'phy0-ap0')
+uci set system.led_wifi_led.dev='phy0-ap0'
+
 uci changes
 uci commit network firewall dropbear wireless system
 
 /etc/init.d/system reload
+/etc/init.d/led restart
 /etc/init.d/network reload
 /etc/init.d/firewall reload
 /etc/init.d/dropbear restart
@@ -476,7 +480,19 @@ A later indoor spot check (Dec 2026, with `MTU 1400` + `HT20` + `roamservice=2`)
 
 ## Troubleshooting Notes
 
-- **USB LED blinking with no USB drive plugged in:** Completely normal on the WE826-T2. The internal EC200A-EU modem connects over the internal USB bus (`2c7c:6005`), and its `NET_STATUS` / `WWAN_LED` pin is hardwired to that front-panel LED (OpenWrt's `/sys/class/leds/green:usb` stays `trigger: [none]`, `brightness: 0`).
+- **WE826-T2 front-panel LEDs (8 total) vs. LuCI LED Configuration:** OpenWrt uses the generic `zbt-we826` Device Tree, which exposes `green:power`, `green:usb`, and `green:wifi` (plus virtual `rt2800soc-phy0::{assoc,quality,radio}` entries from the Wi-Fi driver). Only **`green:wifi`** actually controls a physical LED on the WE826-T2:
+
+  | Front-Panel LED | Actual Color / Source | OpenWrt Control |
+  | :--- | :--- | :--- |
+  | **Wi-Fi** | Blue (`gpio-552`, active low) | **`green:wifi`** *(set `dev='phy0-ap0'`, not the default `wlan0`, so it reflects live Wi-Fi link/tx/rx)* |
+  | **Power** | Red (hardwired to power rail) | None *(`green:power` / `gpio-550` has no visible effect)* |
+  | **USB** | Blue, blinking (internal EC200A-EU modem status over USB bus `2c7c:6005`) | None *(`green:usb` / `gpio-551` has no visible effect)* |
+  | **WAN, LAN1–LAN4** | Ethernet switch `switch0` (MT7620A) hardware PHY LEDs | None |
+
+  Changing or removing the unused `green:*` / `rt2800soc-phy0::*` entries from the LuCI dropdown requires patching the DTS and rebuilding firmware.
+- **Lightweight speedtest / benchmark tools on 16 MB flash (`apk`):** Prefer **`speedtest-netperf`** (`~0.3 MiB` w/ deps) for WAN throughput + bufferbloat and **`iperf3`** (`~0.1 MiB` w/ deps) for LAN/Wi-Fi tests (optional `coremark` is `24 KiB`). Avoid `speedtest-go` (`29 MiB`, will not fit on flash) and `python3-speedtest-cli` (heavy Python dependency). Two gotchas:
+  - Installing `netperf` auto-enables `netserver` on TCP port `12865` (no WAN firewall rule); if client-only, run `/etc/init.d/netserver stop && /etc/init.d/netserver disable`.
+  - If the default `netperf.bufferbloat.net` server fails to connect, specify a working server explicitly (e.g., `speedtest-netperf.sh -H netperf-eu.bufferbloat.net -4 -p 1.1.1.1 -i 5 -s 15`). For unthrottled cellular measurements, run a speedtest from a wired Ethernet client behind the router to avoid CPU overhead on the MT7620A.
 - **Stuck in `LIMSRV` / `+CEER: "12 Location Area not allowed"`:** Ensure `AT+QCFG="nwscanmode",3` (LTE-only) is set so the modem stays off restricted/decommissioned 2G GSM cells.
 - **Check auto-APN logs after a reboot:** `ssh we826 "logread -e sim-auto-apn"`
 - **Check signal & serving cell:**

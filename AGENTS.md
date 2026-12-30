@@ -33,6 +33,8 @@ You are managing a **ZBT WE826-T2 (4G EU Version, MediaTek MT7620A, 16 MB Flash,
   - Set APN (PDP context 1): `AT+CGDCONT=1,"IP","<APN>"` (and if needed, `AT+QICSGP=1,1,"<APN>","","",1`), then `AT+CFUN=1,1` to re-register cleanly.
   - Check USB network mode: `AT+QCFG="usbnet"` (`1` = ECM, `3` = RNDIS; ECM `1` is preferred on OpenWrt).
 - **SMS (`sms-tool` / `luci-app-sms-tool-js`):** `/dev/ttyUSB0` outputs binary diagnostic frames — **always** pass `-d /dev/ttyUSB2` to `sms_tool` (its default is `/dev/ttyUSB0`). Default EC200A-EU SMS storage is `ME` (180 slots) vs `SM` (10 slots); `sms_tool_js` uses `storage='ME'`, `pnumber='972'`, and `/dev/ttyUSB2` for read/send/USSD/AT.
+- **WE826-T2 LEDs & Wi-Fi LED fix:** Of the 8 physical LEDs (`Power`, `Wi-Fi`, `USB`, `WAN`, `LAN1–4`), only **`green:wifi`** (`gpio-552`, actually the **blue** Wi-Fi LED) is controllable by OpenWrt. On OpenWrt 25.12, the default `system.led_wifi_led.dev='wlan0'` is stale — set it to **`phy0-ap0`** so it shows live Wi-Fi link/activity. `green:power`, `green:usb`, and `rt2800soc-phy0::*` have no visible effect.
+- **Speedtest packages (`apk`):** `speedtest-netperf` (`~0.3 MiB`) and `iperf3` (`~0.1 MiB`) fit easily; **never** install `speedtest-go` (`29 MiB`). Disable `netserver` (`12865`) if client-only; use `-H netperf-eu.bufferbloat.net` if `netperf.bufferbloat.net` fails.
 
 ## Israel Cellular & Wi-Fi Reference
 
