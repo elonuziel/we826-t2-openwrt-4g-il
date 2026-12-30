@@ -377,13 +377,18 @@ ssh we826 'sh -e -s' << 'EOF'
 mkdir -p /etc/vnstat /etc/nlbwmon
 
 # vnstat2: usb0 only, decimal GB (UnitMode 1), persistent /etc/vnstat, 30m save, renew day 2
+# Cap usb0 to 60 Mbit (disable USB 2.0 425 Mbit auto-detection) to reject bogus wraparound spikes
 sed -i \
   -e 's|^;\?Interface .*|Interface "usb0"|' \
   -e 's|^;\?DatabaseDir .*|DatabaseDir "/etc/vnstat"|' \
   -e 's|^;\?UnitMode .*|UnitMode 1|' \
+  -e 's|^;\?BandwidthDetection .*|BandwidthDetection 0|' \
   -e 's|^;\?SaveInterval .*|SaveInterval 30|' \
   -e 's|^;\?MonthRotate .*|MonthRotate 2|' \
   /etc/vnstat.conf
+grep -q '^;\?MaxBWusb0 ' /etc/vnstat.conf \
+  && sed -i 's|^;\?MaxBWusb0 .*|MaxBWusb0 60|' /etc/vnstat.conf \
+  || sed -i '/^#MaxBWeth0 /a MaxBWusb0 60' /etc/vnstat.conf
 
 uci -q delete vnstat.@vnstat[0].interface || true
 uci add_list vnstat.@vnstat[0].interface='usb0'
@@ -398,11 +403,28 @@ uci set nlbwmon.@nlbwmon[0].database_generations='6'
 uci commit nlbwmon
 
 # Preserve databases & config across sysupgrades
-for p in /etc/vnstat.conf /etc/vnstat/ /etc/nlbwmon/; do
+for p in /etc/vnstat.conf /etc/vnstat/ /etc/nlbwmon/ /etc/hotplug.d/ntp/50-vnstat; do
   grep -qxF "$p" /etc/sysupgrade.conf || echo "$p" >> /etc/sysupgrade.conf
 done
 
-/etc/init.d/vnstat enable && /etc/init.d/vnstat start
+# Start vnstat only after NTP sync (avoid no-RTC sysfixtime btime collision on fast reboots);
+# keep K50vnstat so shutdown still flushes vnstat.db cleanly.
+cat << 'NTP_EOF' > /etc/hotplug.d/ntp/50-vnstat
+#!/bin/sh
+TIMEVALIDFILE="/var/state/vnstat-ntp-started"
+
+[ "$ACTION" = "stratum" ] || exit 0
+[ -f "$TIMEVALIDFILE" ] && exit 0
+
+touch "$TIMEVALIDFILE"
+logger -t vnstat-ntp "NTP synced; starting vnstatd"
+/etc/init.d/vnstat start
+NTP_EOF
+chmod 644 /etc/hotplug.d/ntp/50-vnstat
+rm -f /etc/rc.d/S60vnstat
+touch /var/state/vnstat-ntp-started
+
+/etc/init.d/vnstat start
 /etc/init.d/nlbwmon enable && /etc/init.d/nlbwmon start
 rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache && /etc/init.d/rpcd restart
 EOF
@@ -440,7 +462,7 @@ nmcli connection up "Wired connection 1"
 
 ### 11. Full Backup & Sysupgrade Notes
 
-To preserve custom scripts, traffic databases, and the Overview quota widget across `owut` / `sysupgrade`, add `/root/`, `/etc/sysupgrade.conf`, `/etc/vnstat.conf`, `/etc/vnstat/`, `/etc/nlbwmon/`, `/www/luci-static/resources/view/status/include/12_sim_quota.js`, and `/usr/share/rpcd/acl.d/luci-sim-quota.json` to `/etc/sysupgrade.conf`. When running `owut` against `25.12.x`, exclude the third-party SMS UI (`owut download -V 25.12.7 -r luci-app-sms-tool-js`) and reinstall it afterwards via `apk add --allow-untrusted`.
+To preserve custom scripts, traffic databases, and the Overview quota widget across `owut` / `sysupgrade`, add `/root/`, `/etc/sysupgrade.conf`, `/etc/vnstat.conf`, `/etc/vnstat/`, `/etc/nlbwmon/`, `/etc/hotplug.d/ntp/50-vnstat`, `/www/luci-static/resources/view/status/include/12_sim_quota.js`, and `/usr/share/rpcd/acl.d/luci-sim-quota.json` to `/etc/sysupgrade.conf`. After a `vnstat2` reinstall/upgrade, remove `/etc/rc.d/S60vnstat` again (keep `K50vnstat`) so `vnstatd` stays gated on NTP sync. When running `owut` against `25.12.x`, exclude the third-party SMS UI (`owut download -V 25.12.7 -r luci-app-sms-tool-js`) and reinstall it afterwards via `apk add --allow-untrusted`.
 
 ```bash
 ssh we826 "tar czf - /etc/config /etc/rc.local /root/switch-carrier.sh /root/sim-auto-apn.sh" \
@@ -505,6 +527,9 @@ A later indoor spot check (Dec 2026, with `MTU 1400` + `HT20` + `roamservice=2`)
   printf '0 * * * * /root/speedlog.sh\n' | ssh we826 "cat > /etc/crontabs/root && chmod 600 /etc/crontabs/root && /etc/init.d/cron enable && /etc/init.d/cron restart"
   ```
   View with `ssh we826 "cat /etc/speedlog.csv"`; stop anytime with `ssh we826 "rm /etc/crontabs/root && /etc/init.d/cron stop"`.
+- **`vnstat2` phantom ~7 GB spike after reboot (fixed 2026-12-30):** During a fast reboot on the no-RTC WE826-T2, `S00sysfixtime` restored the clock to the saved shutdown timestamp (`19:30:23`), and `S60vnstat` started at `19:32:12` *before* `S98sysntpd` stepped the clock forward (`+631 s` to `19:40:04`). That made the new boot's `btime` (`19:29:33`) match the DB's previous `btime` within `BootVariation` (`15 s`), so `vnstatd` treated `usb0`'s reset-to-zero counter as a **32-bit wraparound** (`2^32 - old + new`: `2.75 GB rx` / `4.22 GB tx`, matching row `2026-12-30 19:30:00` to the exact byte). Because `vnstatd` auto-detected USB 2.0's `425 Mbit` link speed, the resulting `73.3` / `112.6 Mbit/s` rates over the 300 s bucket slipped past sanity checks. **Mitigations applied:**
+  1. **NTP-gated startup:** Removed `/etc/rc.d/S60vnstat` (kept `K50vnstat` for clean shutdown flush) and added `/etc/hotplug.d/ntp/50-vnstat` (preserved in `/etc/sysupgrade.conf`) to start `vnstatd` once per boot on `ACTION=stratum`.
+  2. **Realistic LTE speed cap:** Set `BandwidthDetection 0` and `MaxBWusb0 60` in `/etc/vnstat.conf` (verified `Monitoring (1): usb0 (60 Mbit)` in `logread -e vnstat`). Adjust `MaxBWusb0` upward if your tower ever exceeds 60 Mbps; do **not** force `64bitInterfaceCounters 1` on 32-bit `mipsel`.
 - **Stuck in `LIMSRV` / `+CEER: "12 Location Area not allowed"`:** Ensure `AT+QCFG="nwscanmode",3` (LTE-only) is set so the modem stays off restricted/decommissioned 2G GSM cells.
 - **Check auto-APN logs after a reboot:** `ssh we826 "logread -e sim-auto-apn"`
 - **Check signal & serving cell:**
