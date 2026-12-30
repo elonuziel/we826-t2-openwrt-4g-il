@@ -14,7 +14,7 @@ End-to-end, reproducible configuration guide and helper scripts for running **Op
 | **Modem** | Quectel EC200A-EU (`EC200AEUHAR01A26M16`), USB ID `2c7c:6005` |
 | **OS** | OpenWrt `25.12.7` (`r33553-be3d18fc70`, kernel `6.12.122`, package manager: `apk`) |
 | **Modem mode** | USB ECM (`usb0` via `kmod-usb-net-cdc-ether`, `AT+QCFG="usbnet",1`) + AT ports `/dev/ttyUSB0`–`2` |
-| **Overlay usage** | `2.0M` / `7.7M` used (`5.7M` free, `26%`) *after* `owut` sysupgrade to `25.12.7` (LTE, watchdog, `picocom`/`socat`, `ksmbd`, and `sms-tool` baked in; `luci-app-sms-tool-js`, `vnstat2`/`luci-app-vnstat2`, and `nlbwmon`/`luci-app-nlbwmon` on overlay) |
+| **Overlay usage** | `2.1M` / `7.7M` used (`5.6M` free, `28%`) *after* `owut` sysupgrade to `25.12.7` (LTE, watchdog, `picocom`/`socat`, `ksmbd`, and `sms-tool` baked in; `luci-app-sms-tool-js`, `vnstat2`/`luci-app-vnstat2`, `nlbwmon`/`luci-app-nlbwmon`, `luci-theme-material`, and `luci-mod-dashboard` on overlay) |
 
 ---
 
@@ -28,6 +28,8 @@ End-to-end, reproducible configuration guide and helper scripts for running **Op
 - [`scripts/switch-carrier.sh`](scripts/switch-carrier.sh) — Router script to switch Israeli carrier APNs manually or auto-detect from `AT+CIMI`.
 - [`scripts/sim-auto-apn.sh`](scripts/sim-auto-apn.sh) — Boot-time script that checks the inserted SIM's IMSI prefix against PDP context 1 and switches APN automatically only if the SIM changed.
 - [`scripts/rc.local`](scripts/rc.local) — Minimal `/etc/rc.local` hook launching `sim-auto-apn.sh` in the background on boot.
+- [`scripts/luci/12_sim_quota.js`](scripts/luci/12_sim_quota.js) — Custom LuCI *Status → Overview* widget displaying live `vnstat2` monthly `usb0` usage vs. a 100 GB cap with reset countdown (day `2`).
+- [`scripts/luci/luci-sim-quota.json`](scripts/luci/luci-sim-quota.json) — Minimal read-only `rpcd` ACL allowing the Overview widget to run `/usr/bin/vnstat -i usb0 --json m`.
 
 ---
 
@@ -401,6 +403,19 @@ EOF
 - **CLI quick check:** `ssh we826 "vnstat -i usb0"`
 - **Zero-package modem counter:** Quectel EC200A-EU also tracks bytes directly via `AT+QGDCNT?` (`upload, download` in bytes; `AT+QAUGDCNT?` defaults to `0`, supporting `30`–`65535` s auto-save to modem NVM).
 
+#### Optional: Friendlier UI & 100 GB Overview Card
+
+Install the official Material theme (`luci-theme-material`, auto-activated with `bootstrap` kept as fallback) and card-style Dashboard (`luci-mod-dashboard`) — both are tiny single packages (`+0.1 MiB` combined):
+
+```bash
+ssh we826 "apk add luci-theme-material luci-mod-dashboard"
+scp -O scripts/luci/12_sim_quota.js we826:/www/luci-static/resources/view/status/include/12_sim_quota.js
+scp -O scripts/luci/luci-sim-quota.json we826:/usr/share/rpcd/acl.d/luci-sim-quota.json
+ssh we826 "chmod 644 /www/luci-static/resources/view/status/include/12_sim_quota.js /usr/share/rpcd/acl.d/luci-sim-quota.json && rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache && /etc/init.d/rpcd restart"
+```
+
+Add both widget paths to `/etc/sysupgrade.conf` so they survive future sysupgrades. Hard-refresh LuCI (`Ctrl+F5`) to see the **Dashboard** page and the **SIM Monthly Data (Cellcom 100 GB)** card on *Status → Overview*.
+
 ---
 
 ### 10. Switch PC Ethernet Back to DHCP
@@ -416,7 +431,7 @@ nmcli connection up "Wired connection 1"
 
 ### 11. Full Backup & Sysupgrade Notes
 
-To preserve custom scripts and traffic databases across `owut` / `sysupgrade`, add `/root/`, `/etc/sysupgrade.conf`, `/etc/vnstat.conf`, `/etc/vnstat/`, and `/etc/nlbwmon/` to `/etc/sysupgrade.conf`. When running `owut` against `25.12.x`, exclude the third-party SMS UI (`owut download -V 25.12.7 -r luci-app-sms-tool-js`) and reinstall it afterwards via `apk add --allow-untrusted`.
+To preserve custom scripts, traffic databases, and the Overview quota widget across `owut` / `sysupgrade`, add `/root/`, `/etc/sysupgrade.conf`, `/etc/vnstat.conf`, `/etc/vnstat/`, `/etc/nlbwmon/`, `/www/luci-static/resources/view/status/include/12_sim_quota.js`, and `/usr/share/rpcd/acl.d/luci-sim-quota.json` to `/etc/sysupgrade.conf`. When running `owut` against `25.12.x`, exclude the third-party SMS UI (`owut download -V 25.12.7 -r luci-app-sms-tool-js`) and reinstall it afterwards via `apk add --allow-untrusted`.
 
 ```bash
 ssh we826 "tar czf - /etc/config /etc/rc.local /root/switch-carrier.sh /root/sim-auto-apn.sh" \

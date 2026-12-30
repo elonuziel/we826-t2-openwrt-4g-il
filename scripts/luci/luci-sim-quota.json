@@ -1,0 +1,11 @@
+{
+	"luci-sim-quota": {
+		"description": "Read-only access to vnstat2 monthly usb0 summary for Overview widget",
+		"read": {
+			"cgi-io": [ "exec" ],
+			"file": {
+				"/usr/bin/vnstat -i usb0 --json m": [ "exec" ]
+			}
+		}
+	}
+}
