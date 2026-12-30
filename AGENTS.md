@@ -1,6 +1,6 @@
 # WE826-T2 OpenWrt Agent Instructions (Quectel EC200A-EU)
 
-You are managing a **ZBT WE826-T2 (4G EU Version, MediaTek MT7620A, 16 MB Flash, 128 MB RAM)** with a **Quectel EC200A-EU (`EC200AEUHAR01A26M16`)** internal 4G modem running **OpenWrt 24.10.x** in **Israel** for a **main/backup home internet** setup.
+You are managing a **ZBT WE826-T2 (4G EU Version, MediaTek MT7620A, 16 MB Flash, 128 MB RAM)** with a **Quectel EC200A-EU (`EC200AEUHAR01A26M16`)** internal 4G modem running **OpenWrt 25.12.x** (`apk`) in **Israel** for a **main/backup home internet** setup.
 
 ## Connection & Execution Rules
 

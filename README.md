@@ -1,6 +1,6 @@
-# ZBT WE826-T2 + Quectel EC200A-EU on OpenWrt 25.12.6 (Israel)
+# ZBT WE826-T2 + Quectel EC200A-EU on OpenWrt 25.12.7 (Israel)
 
-End-to-end, reproducible configuration guide and helper scripts for running **OpenWrt 25.12.6** (`apk`) on a **ZBT WE826-T2 (16 MB Flash, 128 MB RAM)** with an internal **Quectel EC200A-EU (`EC200AEUHAR01A26M16`)** 4G LTE modem in Israel — including automatic SIM carrier detection across power cycles, watchdog recovery, optimized networking, auto-channel Wi-Fi, and lightweight USB SMB file sharing.
+End-to-end, reproducible configuration guide and helper scripts for running **OpenWrt 25.12.7** (`apk`) on a **ZBT WE826-T2 (16 MB Flash, 128 MB RAM)** with an internal **Quectel EC200A-EU (`EC200AEUHAR01A26M16`)** 4G LTE modem in Israel — including automatic SIM carrier detection across power cycles, watchdog recovery, optimized networking, auto-channel Wi-Fi, and lightweight USB SMB file sharing.
 
 > **Security note:** Backups (`backups/`), firmware binaries (`*.bin`), SSH keys, and Wi-Fi/root passwords are excluded via `.gitignore` and never stored in this repository.
 
@@ -12,9 +12,9 @@ End-to-end, reproducible configuration guide and helper scripts for running **Op
 | :--- | :--- |
 | **Router** | Zbtlink ZBT-WE826 (16M) (`ramips/mt7620`, MediaTek MT7620A, 16 MB Flash, 128 MB RAM) |
 | **Modem** | Quectel EC200A-EU (`EC200AEUHAR01A26M16`), USB ID `2c7c:6005` |
-| **OS** | OpenWrt `25.12.6` (`r33311-981c978eff`, kernel `6.12.112`, package manager: `apk`) |
+| **OS** | OpenWrt `25.12.7` (`r33553-be3d18fc70`, kernel `6.12.122`, package manager: `apk`) |
 | **Modem mode** | USB ECM (`usb0` via `kmod-usb-net-cdc-ether`, `AT+QCFG="usbnet",1`) + AT ports `/dev/ttyUSB0`–`2` |
-| **Overlay usage** | `5.0M` / `8.9M` used (`3.8M` free, `57%`) *with* LTE, watchdog, `picocom`/`socat`, USB SMB (`ksmbd`), `sms-tool`, and `luci-app-sms-tool-js` |
+| **Overlay usage** | `604.0K` / `7.7M` used (`7.1M` free, `8%`) *after* `owut` sysupgrade to `25.12.7` (with LTE, watchdog, `picocom`/`socat`, USB SMB (`ksmbd`), and `sms-tool` baked in, plus `luci-app-sms-tool-js` on overlay) |
 
 ---
 
@@ -35,7 +35,7 @@ End-to-end, reproducible configuration guide and helper scripts for running **Op
 
 ### 1. Initial Wiring, Flash & SSH Alias
 
-1. Flash OpenWrt `25.12.6` (`zbtlink_zbt-we826-16m-squashfs-sysupgrade.bin`) without keeping old config. See [`SETUP_GUIDE.md`](SETUP_GUIDE.md) for wiring and static Ethernet (`192.168.1.10/24`, **no gateway**) so your PC stays online via Wi-Fi during setup.
+1. Flash OpenWrt `25.12.7` (`zbtlink_zbt-we826-16m-squashfs-sysupgrade.bin`) without keeping old config. See [`SETUP_GUIDE.md`](SETUP_GUIDE.md) for wiring and static Ethernet (`192.168.1.10/24`, **no gateway**) so your PC stays online via Wi-Fi during setup.
 2. Generate an SSH key and add the `we826` alias in `~/.ssh/config`:
    ```bash
    mkdir -p ~/.ssh && chmod 700 ~/.ssh
@@ -64,7 +64,7 @@ End-to-end, reproducible configuration guide and helper scripts for running **Op
 
 ### 2. Install Quectel EC200A-EU & Watchdog Packages (`apk`)
 
-On OpenWrt `25.12.6` (`apk` instead of `opkg`), install the lean modem + diagnostic + watchdog stack:
+On OpenWrt `25.12.7` (`apk` instead of `opkg`), install the lean modem + diagnostic + watchdog stack:
 
 ```bash
 apk update && apk add \
@@ -169,11 +169,11 @@ EOF
 
 Notes:
 - **Firewall hygiene:** `wan` zone (`wan`, `wan6`, `wwan`) keeps `input='REJECT'` and `forward='REJECT'`. SSH (`22`) and LuCI (`80`/`443`) are blocked on `wan`.
-- **Wi-Fi ACS:** `wpad-basic-mbedtls` on OpenWrt `25.12.6` includes `acs_survey`. On boot/reload, `hostapd` scans and picks the least-crowded channel automatically (it selected channel `6`, `2.437 GHz`, `20 dBm`, avoiding channel `1`). `rt2800soc` logs harmless `missing noise floor` messages during the survey.
+- **Wi-Fi ACS:** `wpad-basic-mbedtls` on OpenWrt `25.12.x` includes `acs_survey`. On boot/reload, `hostapd` scans and picks the least-crowded channel automatically (it selected channel `6`, `2.437 GHz`, `20 dBm`, avoiding channel `1`). `rt2800soc` logs harmless `missing noise floor` messages during the survey.
 - **No need for `packet_steering` / `irqbalance`:** The MT7620A is single-core, and hardware flow offloading does not accelerate USB (`usb0`).
 - **MTU `1400` on `wwan` (`usb0`) + `mtu_fix='1'`:** Combined with `fw4`'s automatic egress TCP MSS clamping (`maxseg size set rt mtu` → `1360`), lowering `usb0` MTU from `1500` to `1400` eliminated oversized-frame stalls on weak indoor LTE (`files.pythonhosted.org` DF ping avg dropped from `631 ms` / `1,441 ms` max with bursts of loss to `169 ms` / `401 ms` max with `0%` loss; `PySide6_WebEngine` download throughput rose from `432 kB/s` to `1,007 kB/s`).
 - **`HT20` on 2.4 GHz:** Switching `wireless.radio0.htmode` from `HT40` to `HT20` (auto-selected channel `11`, `2.462 GHz`) stabilized PC-to-router latency at a flat `1 ms` (`0%` loss).
-- **Why not `sqm-scripts` / CAKE:** On OpenWrt `25.12.6`, `sqm-scripts` pulls in 17 packages (`+1.3 MiB`, including `iptables-nft`), and fixed-rate shaping wastes bandwidth on variable-rate LTE. Built-in `fq_codel` stays active on `usb0`.
+- **Why not `sqm-scripts` / CAKE:** On OpenWrt `25.12.x`, `sqm-scripts` pulls in 17 packages (`+1.3 MiB`, including `iptables-nft`), and fixed-rate shaping wastes bandwidth on variable-rate LTE. Built-in `fq_codel` stays active on `usb0`.
 
 ---
 
@@ -298,16 +298,16 @@ The Quectel EC200A-EU exposes AT ports on `/dev/ttyUSB1` (USB interface `03`) an
    ssh we826 "apk add sms-tool"
    ```
 
-2. **Install `luci-app-sms-tool-js` (optional web UI, third-party `.apk`)** — not present in the official OpenWrt `25.12` `apk` feeds, so install the release from [4IceG/luci-app-sms-tool-js](https://github.com/4IceG/luci-app-sms-tool-js/releases/latest) (`37 KB`, `noarch`; pulls in `chat` and `comgt` automatically):
+2. **Install `luci-app-sms-tool-js` (optional web UI, third-party `.apk`)** — not present in the official OpenWrt `25.12` `apk` feeds, so install the release from [4IceG/luci-app-sms-tool-js](https://github.com/4IceG/luci-app-sms-tool-js/releases/latest) (`39 KB`, `noarch`; pulls in `chat` and `comgt` automatically):
    ```powershell
    # Windows PowerShell: download, verify SHA-256, upload, and install
-   $url = "https://github.com/4IceG/luci-app-sms-tool-js/releases/download/2.0.42-r20260831/luci-app-sms-tool-js-2.0.42-r20260831.apk"
-   $out = "$env:TEMP\luci-app-sms-tool-js-2.0.42-r20260831.apk"
+   $url = "https://github.com/4IceG/luci-app-sms-tool-js/releases/download/2.0.43-r20261227/luci-app-sms-tool-js-2.0.43-r20261227.apk"
+   $out = "$env:TEMP\luci-app-sms-tool-js-2.0.43-r20261227.apk"
    Invoke-WebRequest -Uri $url -OutFile $out
    (Get-FileHash $out -Algorithm SHA256).Hash.ToLower()
-   # Expected: 3335a54b49725e6b1d0fe582e54edd6a9db2e257fd5eb8bf8a0f955a98053160
+   # Expected: dc9f1b08071c8227ede9b66afbccb1404c52f75194e5669f07463fdd0f783677
    scp -O $out we826:/tmp/
-   ssh we826 "apk add --allow-untrusted /tmp/luci-app-sms-tool-js-2.0.42-r20260831.apk && rm -f /tmp/luci-app-sms-tool-js-2.0.42-r20260831.apk"
+   ssh we826 "apk add --allow-untrusted /tmp/luci-app-sms-tool-js-2.0.43-r20261227.apk && rm -f /tmp/luci-app-sms-tool-js-2.0.43-r20261227.apk"
    ```
    *(Because the package is outside official OpenWrt feeds, `--allow-untrusted` is required.)*
 
@@ -357,7 +357,9 @@ nmcli connection up "Wired connection 1"
 
 ---
 
-### 10. Full Backup Command (Config + Custom Scripts)
+### 10. Full Backup & Sysupgrade Notes
+
+To preserve `/root/` scripts (`sim-auto-apn.sh`, `switch-carrier.sh`) across `owut` / `sysupgrade`, add `/root/` and `/etc/sysupgrade.conf` to `/etc/sysupgrade.conf`. When running `owut` against `25.12.x`, exclude the third-party SMS UI (`owut download -V 25.12.7 -r luci-app-sms-tool-js`) and reinstall it afterwards via `apk add --allow-untrusted`.
 
 ```bash
 ssh we826 "tar czf - /etc/config /etc/rc.local /root/switch-carrier.sh /root/sim-auto-apn.sh" \
