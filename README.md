@@ -138,9 +138,11 @@ uci delete network.wwan.dns 2>/dev/null || true
 uci add_list network.wwan.dns='1.1.1.1'
 uci add_list network.wwan.dns='9.9.9.9'
 
-# Attach wwan to wan firewall zone & enable software flow offloading
+# Attach wwan to wan firewall zone
+# Leave flow_offloading='0' if using nlbwmon for accurate per-device accounting
+# (set flow_offloading='1' only if you push ~50+ Mbps and prefer lower CPU over nlbwmon accuracy)
 uci add_list firewall.@zone[1].network='wwan'
-uci set firewall.@defaults[0].flow_offloading='1'
+uci set firewall.@defaults[0].flow_offloading='0'
 
 # Bind SSH (Dropbear) to LAN only
 uci set dropbear.main.Interface='lan'
@@ -355,12 +357,14 @@ Verified on Cellcom IL without disrupting `usb0`: `AT+CPIN?` `READY`, `AT+CMGF?`
 
 ### 9. Optional: Data Usage Tracking (`vnstat2` + `nlbwmon`)
 
-Because OpenWrt symlinks `/var -> /tmp` (RAM), both trackers lose history on reboot unless pointed at persistent storage under `/etc/`. Combining both gives accurate monthly SIM totals **and** a rough per-device breakdown while keeping `flow_offloading='1'` enabled:
+Because OpenWrt symlinks `/var -> /tmp` (RAM), both trackers lose history on reboot unless pointed at persistent storage under `/etc/`. Disabling `flow_offloading` (`flow_offloading='0'`) ensures **accurate** counts for both total and per-device traffic (at typical `5–35 Mbps` LTE speeds on the MT7620A, CPU overhead is small):
 
-| Package Set | Role | Simulated Size | Accurate with `flow_offloading='1'`? |
+| Package Set | Role | Simulated Size | Accurate with `flow_offloading='0'`? |
 | :--- | :--- | :--- | :--- |
-| **`vnstat2` + `luci-app-vnstat2`** | Interface-level monthly totals & graphs (`usb0`) | `10 pkgs`, `+2.4 MiB` | **Yes** (reads raw `usb0` counters) |
-| **`nlbwmon` + `luci-app-nlbwmon`** | Per-device LAN/Wi-Fi usage breakdown | `4 pkgs`, `+0.1 MiB` | **Rough estimate** (offloaded flows bypass `conntrack`) |
+| **`vnstat2` + `luci-app-vnstat2`** | Interface-level hourly/daily/monthly totals & graphs (`usb0`) | `10 pkgs`, `+2.4 MiB` | **Yes** (reads raw `usb0` counters) |
+| **`nlbwmon` + `luci-app-nlbwmon`** | Per-device LAN/Wi-Fi usage breakdown (per billing period) | `4 pkgs`, `+0.1 MiB` | **Yes** (full `conntrack` visibility) |
+
+> **Tip:** With `flow_offloading='1'`, offloaded flows bypass `conntrack` and `nlbwmon` undercounts per-device usage (`vnstat2` stays accurate either way). Also note that because the EC200A-EU assigns `usb0` a `192.168.43.x` IP and `nlbwmon`'s default `local_network` includes `192.168.0.0/16`, router-originated traffic on `usb0` appears as an unnamed `-` host unless narrowed to `'lan'`.
 
 Install and configure for a billing cycle renewing on the **2nd of each month** (adjust `MonthRotate` / `database_interval` to match your plan):
 
