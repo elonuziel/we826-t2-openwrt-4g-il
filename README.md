@@ -14,7 +14,7 @@ End-to-end, reproducible configuration guide and helper scripts for running **Op
 | **Modem** | Quectel EC200A-EU (`EC200AEUHAR01A26M16`), USB ID `2c7c:6005` |
 | **OS** | OpenWrt `25.12.7` (`r33553-be3d18fc70`, kernel `6.12.122`, package manager: `apk`) |
 | **Modem mode** | USB ECM (`usb0` via `kmod-usb-net-cdc-ether`, `AT+QCFG="usbnet",1`) + AT ports `/dev/ttyUSB0`–`2` |
-| **Overlay usage** | `604.0K` / `7.7M` used (`7.1M` free, `8%`) *after* `owut` sysupgrade to `25.12.7` (with LTE, watchdog, `picocom`/`socat`, USB SMB (`ksmbd`), and `sms-tool` baked in, plus `luci-app-sms-tool-js` on overlay) |
+| **Overlay usage** | `2.0M` / `7.7M` used (`5.7M` free, `26%`) *after* `owut` sysupgrade to `25.12.7` (LTE, watchdog, `picocom`/`socat`, `ksmbd`, and `sms-tool` baked in; `luci-app-sms-tool-js`, `vnstat2`/`luci-app-vnstat2`, and `nlbwmon`/`luci-app-nlbwmon` on overlay) |
 
 ---
 
@@ -346,7 +346,64 @@ Verified on Cellcom IL without disrupting `usb0`: `AT+CPIN?` `READY`, `AT+CMGF?`
 
 ---
 
-### 9. Switch PC Ethernet Back to DHCP
+### 9. Optional: Data Usage Tracking (`vnstat2` + `nlbwmon`)
+
+Because OpenWrt symlinks `/var -> /tmp` (RAM), both trackers lose history on reboot unless pointed at persistent storage under `/etc/`. Combining both gives accurate monthly SIM totals **and** a rough per-device breakdown while keeping `flow_offloading='1'` enabled:
+
+| Package Set | Role | Simulated Size | Accurate with `flow_offloading='1'`? |
+| :--- | :--- | :--- | :--- |
+| **`vnstat2` + `luci-app-vnstat2`** | Interface-level monthly totals & graphs (`usb0`) | `10 pkgs`, `+2.4 MiB` | **Yes** (reads raw `usb0` counters) |
+| **`nlbwmon` + `luci-app-nlbwmon`** | Per-device LAN/Wi-Fi usage breakdown | `4 pkgs`, `+0.1 MiB` | **Rough estimate** (offloaded flows bypass `conntrack`) |
+
+Install and configure for a billing cycle renewing on the **2nd of each month** (adjust `MonthRotate` / `database_interval` to match your plan):
+
+```bash
+ssh we826 "apk add vnstat2 luci-app-vnstat2 nlbwmon luci-app-nlbwmon"
+
+ssh we826 'sh -e -s' << 'EOF'
+/etc/init.d/vnstat stop || true
+/etc/init.d/nlbwmon stop || true
+mkdir -p /etc/vnstat /etc/nlbwmon
+
+# vnstat2: usb0 only, decimal GB (UnitMode 1), persistent /etc/vnstat, hourly save, renew day 2
+sed -i \
+  -e 's|^;\?Interface .*|Interface "usb0"|' \
+  -e 's|^;\?DatabaseDir .*|DatabaseDir "/etc/vnstat"|' \
+  -e 's|^;\?UnitMode .*|UnitMode 1|' \
+  -e 's|^;\?SaveInterval .*|SaveInterval 60|' \
+  -e 's|^;\?MonthRotate .*|MonthRotate 2|' \
+  /etc/vnstat.conf
+
+uci -q delete vnstat.@vnstat[0].interface || true
+uci add_list vnstat.@vnstat[0].interface='usb0'
+uci commit vnstat
+
+# nlbwmon: persistent /etc/nlbwmon, 24h commit, gzip archives (6 mos), renew day 2
+uci set nlbwmon.@nlbwmon[0].database_directory='/etc/nlbwmon'
+uci set nlbwmon.@nlbwmon[0].database_interval='2'
+uci set nlbwmon.@nlbwmon[0].commit_interval='24h'
+uci set nlbwmon.@nlbwmon[0].database_compress='1'
+uci set nlbwmon.@nlbwmon[0].database_generations='6'
+uci commit nlbwmon
+
+# Preserve databases & config across sysupgrades
+for p in /etc/vnstat.conf /etc/vnstat/ /etc/nlbwmon/; do
+  grep -qxF "$p" /etc/sysupgrade.conf || echo "$p" >> /etc/sysupgrade.conf
+done
+
+/etc/init.d/vnstat enable && /etc/init.d/vnstat start
+/etc/init.d/nlbwmon enable && /etc/init.d/nlbwmon start
+rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache && /etc/init.d/rpcd restart
+EOF
+```
+
+- **LuCI paths:** *Status → Traffic Monitor (vnStat)* (accurate total) and *Services → Bandwidth Monitor* (per-device estimate).
+- **CLI quick check:** `ssh we826 "vnstat -i usb0"`
+- **Zero-package modem counter:** Quectel EC200A-EU also tracks bytes directly via `AT+QGDCNT?` (`upload, download` in bytes; `AT+QAUGDCNT?` defaults to `0`, supporting `30`–`65535` s auto-save to modem NVM).
+
+---
+
+### 10. Switch PC Ethernet Back to DHCP
 
 Once 4G works, switch your PC Ethernet interface back from the temporary static setup profile (`192.168.1.10/24`, no gateway) to DHCP (e.g., on Ubuntu with NetworkManager):
 
@@ -357,9 +414,9 @@ nmcli connection up "Wired connection 1"
 
 ---
 
-### 10. Full Backup & Sysupgrade Notes
+### 11. Full Backup & Sysupgrade Notes
 
-To preserve `/root/` scripts (`sim-auto-apn.sh`, `switch-carrier.sh`) across `owut` / `sysupgrade`, add `/root/` and `/etc/sysupgrade.conf` to `/etc/sysupgrade.conf`. When running `owut` against `25.12.x`, exclude the third-party SMS UI (`owut download -V 25.12.7 -r luci-app-sms-tool-js`) and reinstall it afterwards via `apk add --allow-untrusted`.
+To preserve custom scripts and traffic databases across `owut` / `sysupgrade`, add `/root/`, `/etc/sysupgrade.conf`, `/etc/vnstat.conf`, `/etc/vnstat/`, and `/etc/nlbwmon/` to `/etc/sysupgrade.conf`. When running `owut` against `25.12.x`, exclude the third-party SMS UI (`owut download -V 25.12.7 -r luci-app-sms-tool-js`) and reinstall it afterwards via `apk add --allow-untrusted`.
 
 ```bash
 ssh we826 "tar czf - /etc/config /etc/rc.local /root/switch-carrier.sh /root/sim-auto-apn.sh" \
