@@ -475,6 +475,7 @@ ssh we826 "chmod 755 /www/cgi-bin/sim-quota"
   - `GET` returns `{ ok, router_rx, router_tx, router_bytes, router_updated, phone_active, phone_rx, phone_tx, phone_bytes, phone_ts, phone_cycle, offset_bytes, quota_bytes, reset_day, cycle_start, next_reset, days_left, days_elapsed, combined_bytes, remaining_bytes, pct, safe_pace_bytes, avg_pace_bytes, server_ts }`.
   - `POST` accepts `{ "rx": <int>, "tx": <int>, "ts": <epoch_sec>, "cycle": "YYYY-MM-DD", "device": "qin-f22" }`, writes `/etc/sim_quota_phone.json` atomically, and returns the freshly recomputed combined JSON.
 - **No double-counting:** The Qin F22 sends **cellular-only** traffic (excluding metered WE826 Wi-Fi `wlan0`). Because DumberOS 21's `BpfNetMaps.swapActiveStatsMap()` fails with `code 22 (EINVAL)` (making Android's built-in *Settings → Mobile data usage* report `0 MB`), `qin_gestures` `v1.8` automatically falls back to persistent `/proc/net/dev` metered `ccmni*` counters (excluding IMS `ccmni1`). Both the CGI endpoint and `12_sim_quota.js` ignore stale phone entries whose `cycle` does not match the current `cycle_start`.
+- **Verified live (2026-12-31):** End-to-end two-way sync confirmed with `qin_gestures` `v1.8` (CI run `52828729812`), updating `/etc/sim_quota_phone.json` atomically. Calibrated `/etc/sim_quota.json` `offset_bytes` to `82119169740` (`+82.12 GB`) for the `2026-12-02` cycle to match `85.00 GB / 100.00 GB` (`85.0%`, `15.00 GB` left) — remember to reset `offset_bytes` to `0` on `2027-01-02`.
 
 ---
 
