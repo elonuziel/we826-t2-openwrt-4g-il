@@ -103,11 +103,28 @@ function cycleInfo(resetDay) {
 	};
 }
 
+function writeConfig(cfg) {
+	let payload = {
+		quota_bytes: cfg.quota_bytes,
+		reset_day: cfg.reset_day,
+		offset_bytes: cfg.offset_bytes,
+		reset_offset_monthly: cfg.reset_offset_monthly ? true : false,
+		offset_cycle: cfg.offset_cycle || null
+	};
+	let tmpPath = CONFIG_PATH + '.tmp';
+	let w = writefile(tmpPath, sprintf('%J\n', payload));
+	if (w === false || w === null)
+		return false;
+	return rename(tmpPath, CONFIG_PATH);
+}
+
 function readConfig() {
 	let cfg = {
 		quota_bytes: DEFAULT_QUOTA_BYTES,
 		reset_day: DEFAULT_RESET_DAY,
-		offset_bytes: 0
+		offset_bytes: 0,
+		reset_offset_monthly: false,
+		offset_cycle: null
 	};
 	let obj = readJsonFile(CONFIG_PATH);
 	if (type(obj) == 'object') {
@@ -117,6 +134,9 @@ function readConfig() {
 		if (r >= 1 && r <= 28) cfg.reset_day = r;
 		let o = +obj.offset_bytes;
 		if (o == o && o > -1e15 && o < 1e15) cfg.offset_bytes = int(o);
+		cfg.reset_offset_monthly = (obj.reset_offset_monthly === true);
+		if (type(obj.offset_cycle) == 'string' && match(obj.offset_cycle, /^\d{4}-\d{2}-\d{2}$/))
+			cfg.offset_cycle = obj.offset_cycle;
 	}
 	return cfg;
 }
@@ -159,6 +179,11 @@ function readRouterTraffic() {
 function buildSummary() {
 	let cfg = readConfig();
 	let cyc = cycleInfo(cfg.reset_day);
+	if (cfg.reset_offset_monthly && cfg.offset_cycle && cfg.offset_cycle != cyc.start_date) {
+		cfg.offset_bytes = 0;
+		cfg.offset_cycle = cyc.start_date;
+		writeConfig(cfg);
+	}
 	let rtr = readRouterTraffic();
 	let ph = readJsonFile(PHONE_PATH);
 
@@ -202,6 +227,8 @@ function buildSummary() {
 		phone_cycle: phone_cycle,
 		phone_device: phone_device,
 		offset_bytes: cfg.offset_bytes,
+		reset_offset_monthly: cfg.reset_offset_monthly,
+		offset_cycle: cfg.offset_cycle,
 		quota_bytes: cfg.quota_bytes,
 		reset_day: cfg.reset_day,
 		cycle_start: cyc.start_date,

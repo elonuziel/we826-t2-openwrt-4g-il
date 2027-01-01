@@ -1,6 +1,7 @@
 'use strict';
 'require baseclass';
 'require fs';
+'require ui';
 
 var DEFAULT_QUOTA_BYTES = 100 * 1000 * 1000 * 1000;
 var DEFAULT_RESET_DAY = 2;
@@ -69,7 +70,9 @@ function parseConfig(raw) {
 	var cfg = {
 		quotaBytes: DEFAULT_QUOTA_BYTES,
 		resetDay: DEFAULT_RESET_DAY,
-		offsetBytes: 0
+		offsetBytes: 0,
+		resetOffsetMonthly: false,
+		offsetCycle: null
 	};
 
 	if (!raw)
@@ -87,10 +90,192 @@ function parseConfig(raw) {
 			var o = Number(obj.offset_bytes);
 			if (isFinite(o))
 				cfg.offsetBytes = Math.round(o);
+			cfg.resetOffsetMonthly = (obj.reset_offset_monthly === true);
+			if (typeof obj.offset_cycle === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(obj.offset_cycle))
+				cfg.offsetCycle = obj.offset_cycle;
 		}
 	} catch (e) {}
 
 	return cfg;
+}
+
+function getEffectiveOffset(cfg, cycleStart) {
+	if (cfg.resetOffsetMonthly && cfg.offsetCycle && cfg.offsetCycle !== cycleStart)
+		return 0;
+	return cfg.offsetBytes;
+}
+
+function openOffsetModal(cfg, cycle, routerBytes, phoneBytes) {
+	var effOffset = getEffectiveOffset(cfg, cycle.startDate);
+	var unitMul = 1e9;
+	var defaultUnit = 'gb';
+	var initVal;
+
+	if (effOffset === 0) {
+		initVal = '0';
+	} else if (Math.abs(effOffset) >= 1e9) {
+		initVal = String(Number((effOffset / 1e9).toFixed(4)));
+		defaultUnit = 'gb';
+		unitMul = 1e9;
+	} else if (Math.abs(effOffset) >= 1e6) {
+		initVal = String(Number((effOffset / 1e6).toFixed(2)));
+		defaultUnit = 'mb';
+		unitMul = 1e6;
+	} else {
+		initVal = String(Math.round(effOffset));
+		defaultUnit = 'b';
+		unitMul = 1;
+	}
+
+	var valueInput = E('input', {
+		'type': 'number',
+		'step': 'any',
+		'class': 'cbi-input-text',
+		'value': initVal,
+		'style': 'width:11em;margin-right:0.5em'
+	});
+
+	var unitSelect = E('select', {
+		'class': 'cbi-input-select',
+		'style': 'width:6.5em;margin-right:0.5em'
+	}, [
+		E('option', { 'value': 'gb', 'selected': defaultUnit === 'gb' ? 'selected' : null }, 'GB'),
+		E('option', { 'value': 'mb', 'selected': defaultUnit === 'mb' ? 'selected' : null }, 'MB'),
+		E('option', { 'value': 'b',  'selected': defaultUnit === 'b'  ? 'selected' : null }, 'Bytes')
+	]);
+
+	var resetChk = E('input', {
+		'type': 'checkbox',
+		'checked': cfg.resetOffsetMonthly ? 'checked' : null,
+		'style': 'margin-right:0.5em;vertical-align:middle'
+	});
+
+	var previewEl = E('div', { 'style': 'opacity:0.85;margin-top:0.4em;font-size:0.95em' });
+	var errEl = E('div', { 'class': 'alert-message error', 'style': 'display:none;margin-top:0.5em' });
+
+	function currentMultiplier() {
+		var u = unitSelect.value;
+		return u === 'gb' ? 1e9 : (u === 'mb' ? 1e6 : 1);
+	}
+
+	function parseEnteredBytes() {
+		var n = Number(valueInput.value);
+		if (!isFinite(n))
+			return null;
+		return Math.round(n * currentMultiplier());
+	}
+
+	function updatePreview() {
+		var b = parseEnteredBytes();
+		if (b === null) {
+			previewEl.textContent = _('Enter a valid numeric offset.');
+			return;
+		}
+		var combined = Math.max(0, routerBytes + phoneBytes + b);
+		var pct = (combined / cfg.quotaBytes) * 100;
+		previewEl.textContent = _('Preview: %s / %s (%.2f%%) · Router %s + Phone %s %s offset %s').format(
+			fmtBytes(combined),
+			fmtBytes(cfg.quotaBytes),
+			pct,
+			fmtBytes(routerBytes),
+			fmtBytes(phoneBytes),
+			b >= 0 ? '+' : '-',
+			fmtBytes(Math.abs(b))
+		);
+	}
+
+	valueInput.addEventListener('input', updatePreview);
+	unitSelect.addEventListener('change', function() {
+		var oldVal = Number(valueInput.value);
+		if (isFinite(oldVal)) {
+			var bytes = oldVal * unitMul;
+			unitMul = currentMultiplier();
+			var converted = bytes / unitMul;
+			valueInput.value = unitMul === 1 ? String(Math.round(converted)) : String(Number(converted.toFixed(4)));
+		} else {
+			unitMul = currentMultiplier();
+		}
+		updatePreview();
+	});
+
+	var zeroBtn = E('button', {
+		'class': 'btn',
+		'type': 'button',
+		'click': function() {
+			valueInput.value = '0';
+			updatePreview();
+		}
+	}, _('Set to 0'));
+
+	updatePreview();
+
+	var saveBtn = E('button', {
+		'class': 'btn cbi-button-positive important',
+		'type': 'button',
+		'click': function() {
+			errEl.style.display = 'none';
+			var bytes = parseEnteredBytes();
+			if (bytes === null || Math.abs(bytes) >= 1e15) {
+				errEl.textContent = _('Please enter a valid offset value.');
+				errEl.style.display = '';
+				return;
+			}
+			var payload = {
+				quota_bytes: cfg.quotaBytes,
+				reset_day: cfg.resetDay,
+				offset_bytes: bytes,
+				reset_offset_monthly: !!resetChk.checked,
+				offset_cycle: cycle.startDate
+			};
+			saveBtn.disabled = true;
+			fs.write(CONFIG_PATH, JSON.stringify(payload, null, 2) + '\n').then(function() {
+				ui.hideModal();
+				ui.addNotification(null, E('p', {},
+					_('SIM data offset saved (%s).%s').format(
+						fmtSignedBytes(bytes),
+						payload.reset_offset_monthly
+							? _(' Auto-reset enabled for next billing cycle (%s).').format(cycle.date)
+							: ''
+					)
+				), 'info');
+			}).catch(function(err) {
+				saveBtn.disabled = false;
+				errEl.textContent = _('Failed to save %s: %s').format(CONFIG_PATH, err.message || err);
+				errEl.style.display = '';
+			});
+		}
+	}, _('Save'));
+
+	ui.showModal(_('SIM Data Offset'), [
+		E('div', { 'style': 'margin-bottom:0.75em' }, [
+			E('label', { 'style': 'display:block;font-weight:bold;margin-bottom:0.35em' },
+				_('Offset adjustment (can be positive or negative):')),
+			E('div', { 'style': 'display:flex;align-items:center;flex-wrap:wrap;gap:0.25em' }, [
+				valueInput,
+				unitSelect,
+				zeroBtn
+			]),
+			previewEl
+		]),
+		E('div', { 'style': 'margin-bottom:0.75em' }, [
+			E('label', { 'style': 'cursor:pointer;display:flex;align-items:center' }, [
+				resetChk,
+				E('span', {}, _('Reset offset automatically every billing month (day %d)').format(cfg.resetDay))
+			]),
+			E('div', { 'style': 'opacity:0.75;font-size:0.9em;margin-top:0.25em;margin-left:1.5em' },
+				_('Current billing cycle started %s; next reset is %s.').format(cycle.startDate, cycle.date))
+		]),
+		errEl,
+		E('div', { 'class': 'right' }, [
+			E('button', {
+				'class': 'btn',
+				'type': 'button',
+				'click': ui.hideModal
+			}, _('Cancel')),
+			' ',
+			saveBtn
+		])
+	]);
 }
 
 function parsePhone(raw, cycleStart) {
@@ -177,7 +362,8 @@ return baseclass.extend({
 
 		var routerBytes = rx + tx;
 		var phoneBytes = phone.active ? (phone.rx + phone.tx) : 0;
-		var total = Math.max(0, routerBytes + phoneBytes + cfg.offsetBytes);
+		var effectiveOffset = getEffectiveOffset(cfg, cycle.startDate);
+		var total = Math.max(0, routerBytes + phoneBytes + effectiveOffset);
 		var pct = (total / cfg.quotaBytes) * 100;
 		var barPct = Math.min(100, Math.max(0, pct));
 		var rem = Math.max(0, cfg.quotaBytes - total);
@@ -218,8 +404,10 @@ return baseclass.extend({
 		]));
 
 		var routerLine = _('Router: %s (↓ %s · ↑ %s)').format(fmtBytes(routerBytes), fmtBytes(rx), fmtBytes(tx));
-		if (cfg.offsetBytes !== 0)
-			routerLine += _(' · offset %s').format(fmtSignedBytes(cfg.offsetBytes));
+		if (effectiveOffset !== 0)
+			routerLine += _(' · offset %s').format(fmtSignedBytes(effectiveOffset));
+		if (cfg.resetOffsetMonthly)
+			routerLine += _(' · auto-reset on');
 
 		var phoneLine;
 		if (phone.active) {
@@ -244,7 +432,15 @@ return baseclass.extend({
 			E('td', { 'class': 'td left' }, [
 				E('a', { 'href': L.url('admin/status/vnstat2') }, _('Traffic Monitor (vnStat)')),
 				'  ·  ',
-				E('a', { 'href': L.url('admin/services/nlbw') }, _('Per-Device (nlbwmon)'))
+				E('a', { 'href': L.url('admin/services/nlbw') }, _('Per-Device (nlbwmon)')),
+				'  ·  ',
+				E('a', {
+					'href': '#',
+					'click': function(ev) {
+						ev.preventDefault();
+						openOffsetModal(cfg, cycle, routerBytes, phoneBytes);
+					}
+				}, _('Edit Offset'))
 			])
 		]));
 

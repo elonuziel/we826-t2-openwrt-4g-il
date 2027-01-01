@@ -1,12 +1,17 @@
 {
 	"luci-sim-quota": {
-		"description": "Read-only access to vnstat2 monthly usb0 summary, calibration, and synced phone usage for Overview widget",
+		"description": "Access to vnstat2 monthly usb0 summary, calibration offset, and synced phone usage for Overview widget",
 		"read": {
 			"cgi-io": [ "exec" ],
 			"file": {
 				"/usr/bin/vnstat -i usb0 --json m": [ "exec" ],
 				"/etc/sim_quota.json": [ "read" ],
 				"/etc/sim_quota_phone.json": [ "read" ]
+			}
+		},
+		"write": {
+			"file": {
+				"/etc/sim_quota.json": [ "write" ]
 			}
 		}
 	}
